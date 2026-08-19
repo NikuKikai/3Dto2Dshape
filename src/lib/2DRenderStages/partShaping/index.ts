@@ -110,14 +110,14 @@ export const shapeProjectedParts = async (
     recordPerfSample({
         label: 'part-projection',
         values: {
-            prepareParts: prepareMs,
-            rasterizeBatch: rasterMs,
-            buildSharedChains: buildSharedChainsMs,
-            extractLoops: extractLoopsMs,
-            simplifyLoops: simplifyLoopsMs,
-            finalizeShapes: finalizeShapeMs,
-            buildShapesTotal: buildTotalMs,
-            total: performance.now() - totalStart,
+            'Step 3 CPU: prepare visible parts': prepareMs,
+            'Step 4 CPU/GPU: rasterize part masks and depth atlas': rasterMs,
+            'Step 5.1 CPU: project shared boundary chains': buildSharedChainsMs,
+            'Step 5.2 CPU: extract contour loops': extractLoopsMs,
+            'Step 5.3 CPU: simplify constrained loops': simplifyLoopsMs,
+            'Step 5.4 CPU: finalize renderable parts': finalizeShapeMs,
+            'Step 5 CPU: build 2D part shapes': buildTotalMs,
+            'Total: part shaping': performance.now() - totalStart,
         },
     });
 

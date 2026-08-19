@@ -14,6 +14,9 @@ const LOG_INTERVAL = 20;
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
+const formatMs = (value: number) => `${value.toFixed(2).padStart(8, ' ')} ms`;
+const formatMetaValue = (value: number) => Number.isInteger(value) ? `${value}` : `${value.toFixed(2)}`;
+
 export const recordPerfSample = ({ label, values }: PerfSample) => {
     const bucket = buckets.get(label) ?? {
         count: 0,
@@ -39,17 +42,12 @@ export const recordPerfSample = ({ label, values }: PerfSample) => {
         average[key] = round(value / bucket.count);
     });
 
-    const last: Record<string, number> = {};
-    Object.entries(bucket.last).forEach(([key, value]) => {
-        last[key] = round(value);
+    const lines = Object.keys(bucket.last).map((stage) => {
+        if (stage.startsWith('Meta:')) {
+            return `     N/A | ${stage} = ${formatMetaValue(average[stage])}`;
+        }
+        return `${formatMs(average[stage])} | ${stage}`;
     });
 
-    console.log(
-        `[perf:${label}]`,
-        JSON.stringify({
-            samples: bucket.count,
-            averageMs: average,
-            lastMs: last,
-        }),
-    );
+    console.log(`[perf:${label}] samples=${bucket.count}\n${lines.join('\n')}`);
 };

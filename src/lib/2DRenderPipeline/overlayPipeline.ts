@@ -135,14 +135,14 @@ export class OverlayRenderPipeline {
                 recordPerfSample({
                     label: 'overlay-frame',
                     values: {
-                        queueDelay: queueDelayMs,
-                        waitForFrame: waitMs,
-                        getFrame: frameLookupMs,
-                        shapeParts: shapingMs,
-                        filterShapes: filterMs,
-                        compose: composeMs,
-                        droppedQueuedFrames: this.droppedQueuedFrames,
-                        total: overlayMs,
+                        'Meta: queued frame delay': queueDelayMs,
+                        'Step 1 CPU/GPU: wait for mesh projection': waitMs,
+                        'Step 2 CPU: fetch projected mesh frame': frameLookupMs,
+                        'Step 3 CPU/GPU: build 2D part shapes': shapingMs,
+                        'Step 6 CPU: filter small screen loops': filterMs,
+                        'Step 7 GPU: compose final 2D render': composeMs,
+                        'Meta: dropped queued frames': this.droppedQueuedFrames,
+                        'Total: right viewport frame': overlayMs,
                     },
                 });
                 this.droppedQueuedFrames = 0;

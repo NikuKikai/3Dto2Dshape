@@ -30,7 +30,11 @@ class SharedWebGpuContext {
                 if (!adapter) {
                     return null;
                 }
-                const device = await adapter.requestDevice();
+                const requiredFeatures =
+                    adapter.features?.has?.('timestamp-query') === true
+                        ? ['timestamp-query']
+                        : [];
+                const device = await adapter.requestDevice({ requiredFeatures });
                 this.device = device;
                 return device;
             })();

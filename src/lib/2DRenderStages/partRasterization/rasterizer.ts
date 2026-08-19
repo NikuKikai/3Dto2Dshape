@@ -51,9 +51,21 @@ type PreparedRequest = RasterizeRequest & {
     atlasX: number;
     atlasY: number;
     nearestDepth: number;
-    maskVertexData: Float32Array;
-    rawDepthTriangleData: Float32Array;
+    triangleData: Float32Array;
     orientedBounds: OrientedBounds2D;
+};
+
+type PartStaticRasterData = {
+    uniqueVertexIndices: number[];
+    triangleVertexIndices: number[];
+    triangleData: Float32Array;
+    orientedBoundsPoints: Array<{ x: number; y: number }>;
+};
+
+type TimestampProfiler = {
+    querySet: any;
+    resolveBuffer: GPUBufferLike;
+    readbackBuffer: GPUBufferLike;
 };
 
 const WORKGROUP_SIZE = 8;
@@ -67,13 +79,12 @@ const GPUBufferUsageCopySrc = 0x0004;
 const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageVertex = 0x0020;
 const GPUBufferUsageUniform = 0x0040;
-const GPUBufferUsageStorage = 0x0080;
+const GPUBufferUsageQueryResolve = 0x0200;
 const GPUTextureUsageCopySrc = 0x0001;
 const GPUTextureUsageTextureBinding = 0x0004;
 const GPUTextureUsageStorageBinding = 0x0008;
 const GPUTextureUsageRenderAttachment = 0x0010;
-
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+const TIMESTAMP_QUERY_COUNT = 6;
 
 const readFloat16 = (bytes: Uint8Array, offset: number) => {
     const bits = bytes[offset] | (bytes[offset + 1] << 8);
@@ -91,6 +102,7 @@ const readFloat16 = (bytes: Uint8Array, offset: number) => {
 };
 
 let float16CoverageLookup: Uint16Array | null = null;
+const partStaticRasterDataCache = new WeakMap<ProjectionPartSource, PartStaticRasterData>();
 
 const getFloat16CoverageLookup = () => {
     if (!float16CoverageLookup) {
@@ -103,46 +115,31 @@ const getFloat16CoverageLookup = () => {
     return float16CoverageLookup;
 };
 
-const computePartBounds = (
-    part: ProjectionPartSource,
-    projectionCache: MeshProjectionCache,
-) => {
-    let minX = Number.POSITIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
+const getPartStaticRasterData = (part: ProjectionPartSource) => {
+    let cached = partStaticRasterDataCache.get(part);
+    if (cached) {
+        return cached;
+    }
 
+    const uniqueVertexSet = new Set<number>();
+    const triangleVertexIndices = new Array<number>(part.triangles.length * 3);
+    let offset = 0;
     part.triangles.forEach((triangle) => {
         triangle.vertexIndices.forEach((vertexIndex) => {
-            const x = projectionCache.screenX[vertexIndex];
-            const y = projectionCache.screenY[vertexIndex];
-            minX = Math.min(minX, x);
-            minY = Math.min(minY, y);
-            maxX = Math.max(maxX, x);
-            maxY = Math.max(maxY, y);
+            uniqueVertexSet.add(vertexIndex);
+            triangleVertexIndices[offset] = vertexIndex;
+            offset += 1;
         });
     });
 
-    if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
-        return null;
-    }
-
-    const offsetX = Math.max(0, Math.floor(minX) - 2);
-    const offsetY = Math.max(0, Math.floor(minY) - 2);
-    const maxBoundX = Math.min(projectionCache.width, Math.ceil(maxX) + 2);
-    const maxBoundY = Math.min(projectionCache.height, Math.ceil(maxY) + 2);
-    const width = maxBoundX - offsetX;
-    const height = maxBoundY - offsetY;
-    if (width <= 1 || height <= 1) {
-        return null;
-    }
-
-    return {
-        width,
-        height,
-        offsetX,
-        offsetY,
-    } satisfies PartBounds;
+    cached = {
+        uniqueVertexIndices: [...uniqueVertexSet],
+        triangleVertexIndices,
+        triangleData: new Float32Array(part.triangles.length * 12),
+        orientedBoundsPoints: Array.from({ length: uniqueVertexSet.size }, () => ({ x: 0, y: 0 })),
+    };
+    partStaticRasterDataCache.set(part, cached);
+    return cached;
 };
 
 class GpuPartRasterizer {
@@ -184,13 +181,6 @@ class GpuPartRasterizer {
             1,
         );
 
-        const finalizeVertexDataStart = performance.now();
-        preparedRequests.forEach((request) => {
-            this.fillMaskVertexData(request.maskVertexData, request);
-            this.fillRawDepthTriangleData(request.rawDepthTriangleData, request);
-        });
-        const finalizeVertexDataMs = performance.now() - finalizeVertexDataStart;
-
         this.ensureAtlasResources(device, atlasWidth, atlasHeight);
         this.updateAtlasUniformBuffer(device, atlasWidth, atlasHeight);
 
@@ -201,8 +191,18 @@ class GpuPartRasterizer {
         let completionBufferCreateMs = 0;
         let completionBindGroupCreateMs = 0;
         const frameDisposables: Array<{ destroy: () => void }> = [];
+        const timestampProfiler = this.createTimestampProfiler(device);
 
         const renderPass = commandEncoder.beginRenderPass({
+            ...(timestampProfiler
+                ? {
+                    timestampWrites: {
+                        querySet: timestampProfiler.querySet,
+                        beginningOfPassWriteIndex: 0,
+                        endOfPassWriteIndex: 1,
+                    },
+                }
+                : {}),
             colorAttachments: [
                 {
                     view: this.maskTexture.createView(),
@@ -222,7 +222,7 @@ class GpuPartRasterizer {
             const bufferCreateStart = performance.now();
             const vertexBuffer = this.createFloatBuffer(
                 device,
-                request.maskVertexData,
+                request.triangleData,
                 GPUBufferUsageVertex | GPUBufferUsageCopyDst,
             );
             rasterVertexBufferCreateMs += performance.now() - bufferCreateStart;
@@ -235,11 +235,20 @@ class GpuPartRasterizer {
                 Math.max(1, request.bounds.height),
             );
             renderPass.setVertexBuffer(0, vertexBuffer);
-            renderPass.draw(request.maskVertexData.length / 4);
+            renderPass.draw(request.triangleData.length / 4);
         });
         renderPass.end();
 
         const rawDepthRenderPass = commandEncoder.beginRenderPass({
+            ...(timestampProfiler
+                ? {
+                    timestampWrites: {
+                        querySet: timestampProfiler.querySet,
+                        beginningOfPassWriteIndex: 2,
+                        endOfPassWriteIndex: 3,
+                    },
+                }
+                : {}),
             colorAttachments: [],
             depthStencilAttachment: {
                 view: this.rawDepthTexture.createView(),
@@ -257,7 +266,7 @@ class GpuPartRasterizer {
             const bufferCreateStart = performance.now();
             const vertexBuffer = this.createFloatBuffer(
                 device,
-                request.rawDepthTriangleData,
+                request.triangleData,
                 GPUBufferUsageVertex | GPUBufferUsageCopyDst,
             );
             rawDepthVertexBufferCreateMs += performance.now() - bufferCreateStart;
@@ -270,11 +279,19 @@ class GpuPartRasterizer {
                 Math.max(1, request.bounds.height),
             );
             rawDepthRenderPass.setVertexBuffer(0, vertexBuffer);
-            rawDepthRenderPass.draw(request.rawDepthTriangleData.length / 4);
+            rawDepthRenderPass.draw(request.triangleData.length / 4);
         });
         rawDepthRenderPass.end();
 
-        const completionPass = commandEncoder.beginComputePass();
+        const completionPass = commandEncoder.beginComputePass(timestampProfiler
+            ? {
+                timestampWrites: {
+                    querySet: timestampProfiler.querySet,
+                    beginningOfPassWriteIndex: 4,
+                    endOfPassWriteIndex: 5,
+                },
+            }
+            : undefined);
         completionPass.setPipeline(this.completionPipeline);
         preparedRequests.forEach((request) => {
             const bufferCreateStart = performance.now();
@@ -334,6 +351,22 @@ class GpuPartRasterizer {
             { buffer: maskReadbackBuffer, bytesPerRow: maskBytesPerRow, rowsPerImage: atlasHeight },
             { width: atlasWidth, height: atlasHeight, depthOrArrayLayers: 1 },
         );
+        if (timestampProfiler) {
+            commandEncoder.resolveQuerySet(
+                timestampProfiler.querySet,
+                0,
+                TIMESTAMP_QUERY_COUNT,
+                timestampProfiler.resolveBuffer,
+                0,
+            );
+            commandEncoder.copyBufferToBuffer(
+                timestampProfiler.resolveBuffer,
+                0,
+                timestampProfiler.readbackBuffer,
+                0,
+                TIMESTAMP_QUERY_COUNT * BigUint64Array.BYTES_PER_ELEMENT,
+            );
+        }
         const encodeMs = performance.now() - encodeStart;
 
         const submitReadbackStart = performance.now();
@@ -345,6 +378,7 @@ class GpuPartRasterizer {
         const maskPixels = new Uint8Array(maskReadbackBuffer.getMappedRange().slice(0));
         maskReadbackBuffer.unmap();
         maskReadbackBuffer.destroy();
+        const gpuPassMs = this.filterPerfValues(await this.readTimestampProfiler(timestampProfiler));
         const submitReadbackMs = performance.now() - submitReadbackStart;
         void device.queue.onSubmittedWorkDone().then(() => {
             const disposables = this.pendingDisposables.get(submissionId);
@@ -368,19 +402,20 @@ class GpuPartRasterizer {
         recordPerfSample({
             label: 'gpu-rasterizer',
             values: {
-                requestCount: preparedRequests.length,
-                atlasWidth,
-                atlasHeight,
-                prepareRequests: prepareMs,
-                finalizeVertexData: finalizeVertexDataMs,
-                rasterVertexBufferCreate: rasterVertexBufferCreateMs,
-                rawDepthVertexBufferCreate: rawDepthVertexBufferCreateMs,
-                completionBufferCreate: completionBufferCreateMs,
-                completionBindGroupCreate: completionBindGroupCreateMs,
-                encode: encodeMs,
-                submitReadback: submitReadbackMs,
-                extractResults: extractMs,
-                total: performance.now() - totalStart,
+                'Meta: part count': preparedRequests.length,
+                'Meta: atlas width': atlasWidth,
+                'Meta: atlas height': atlasHeight,
+                'Step 3.1 CPU: prepare part raster requests': prepareMs,
+                'Step 3.2 CPU: create coverage vertex buffers': rasterVertexBufferCreateMs,
+                'Step 3.3 CPU: create raw-depth vertex buffers': rawDepthVertexBufferCreateMs,
+                'Step 3.4 CPU: create depth completion buffers': completionBufferCreateMs,
+                'Step 3.5 CPU: create depth completion bind groups': completionBindGroupCreateMs,
+                'Step 3.6 CPU: encode raster and completion passes': encodeMs,
+                'Step 3.7 CPU/GPU: submit and read coverage atlas': submitReadbackMs,
+                'Meta: timestamp query supported': timestampProfiler ? 1 : 0,
+                ...gpuPassMs,
+                'Step 3.11 CPU: extract part masks': extractMs,
+                'Total: part rasterization': performance.now() - totalStart,
             },
         });
 
@@ -716,23 +751,14 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         let rowHeight = 0;
 
         requests.forEach((request, sourceIndex) => {
-            const bounds = computePartBounds(request.part, request.projectionCache);
+            const staticData = getPartStaticRasterData(request.part);
+            const bounds = this.computePartBoundsFromUniqueVertices(staticData, request.projectionCache);
             if (!bounds) {
                 return;
             }
 
-            const projectedVertices = new Map<number, { x: number; y: number }>();
-            const maskVertexData = new Float32Array(request.part.triangles.length * 12);
-            const rawDepthTriangleData = new Float32Array(request.part.triangles.length * 12);
-            request.part.triangles.forEach((triangle) => {
-                triangle.vertexIndices.forEach((vertexIndex) => {
-                    projectedVertices.set(vertexIndex, {
-                        x: request.projectionCache.screenX[vertexIndex],
-                        y: request.projectionCache.screenY[vertexIndex],
-                    });
-                });
-            });
-            const orientedBounds = computeOrientedBounds2D([...projectedVertices.values()]);
+            this.fillOrientedBoundsPoints(staticData, request.projectionCache);
+            const orientedBounds = computeOrientedBounds2D(staticData.orientedBoundsPoints);
             if (!orientedBounds) {
                 return;
             }
@@ -749,9 +775,15 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                 bounds,
                 atlasX: cursorX,
                 atlasY: cursorY,
-                nearestDepth: this.computeNearestDepth(request.part, request.projectionCache, request.fallbackDepth),
-                maskVertexData,
-                rawDepthTriangleData,
+                nearestDepth: this.fillTriangleDataAndComputeNearestDepth(
+                    staticData,
+                    request.projectionCache,
+                    bounds,
+                    cursorX,
+                    cursorY,
+                    request.fallbackDepth,
+                ),
+                triangleData: staticData.triangleData,
                 orientedBounds,
             });
 
@@ -762,34 +794,75 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         return preparedRequests;
     }
 
-    private fillMaskVertexData(vertexData: Float32Array, request: PreparedRequest) {
-        let offset = 0;
-        request.part.triangles.forEach((triangle) => {
-            triangle.vertexIndices.forEach((vertexIndex) => {
-                const screenX = request.projectionCache.screenX[vertexIndex];
-                const screenY = request.projectionCache.screenY[vertexIndex];
-                vertexData[offset] = request.atlasX + (screenX - request.bounds.offsetX);
-                vertexData[offset + 1] = request.atlasY + (screenY - request.bounds.offsetY);
-                vertexData[offset + 2] = 0;
-                vertexData[offset + 3] = 0;
-                offset += 4;
-            });
+    private computePartBoundsFromUniqueVertices(
+        staticData: PartStaticRasterData,
+        projectionCache: MeshProjectionCache,
+    ) {
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+
+        staticData.uniqueVertexIndices.forEach((vertexIndex) => {
+            const x = projectionCache.screenX[vertexIndex];
+            const y = projectionCache.screenY[vertexIndex];
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x);
+            maxY = Math.max(maxY, y);
+        });
+
+        if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+            return null;
+        }
+
+        const offsetX = Math.max(0, Math.floor(minX) - 2);
+        const offsetY = Math.max(0, Math.floor(minY) - 2);
+        const maxBoundX = Math.min(projectionCache.width, Math.ceil(maxX) + 2);
+        const maxBoundY = Math.min(projectionCache.height, Math.ceil(maxY) + 2);
+        const width = maxBoundX - offsetX;
+        const height = maxBoundY - offsetY;
+        if (width <= 1 || height <= 1) {
+            return null;
+        }
+
+        return { width, height, offsetX, offsetY } satisfies PartBounds;
+    }
+
+    private fillOrientedBoundsPoints(
+        staticData: PartStaticRasterData,
+        projectionCache: MeshProjectionCache,
+    ) {
+        staticData.uniqueVertexIndices.forEach((vertexIndex, pointIndex) => {
+            const point = staticData.orientedBoundsPoints[pointIndex];
+            point.x = projectionCache.screenX[vertexIndex];
+            point.y = projectionCache.screenY[vertexIndex];
         });
     }
 
-    private fillRawDepthTriangleData(triangleData: Float32Array, request: PreparedRequest) {
+    private fillTriangleDataAndComputeNearestDepth(
+        staticData: PartStaticRasterData,
+        projectionCache: MeshProjectionCache,
+        bounds: PartBounds,
+        atlasX: number,
+        atlasY: number,
+        fallbackDepth: number,
+    ) {
+        const { triangleData, triangleVertexIndices } = staticData;
+        let nearestDepth = Number.POSITIVE_INFINITY;
         let offset = 0;
-        request.part.triangles.forEach((triangle) => {
-            triangle.vertexIndices.forEach((vertexIndex) => {
-                const screenX = request.projectionCache.screenX[vertexIndex];
-                const screenY = request.projectionCache.screenY[vertexIndex];
-                triangleData[offset] = request.atlasX + (screenX - request.bounds.offsetX);
-                triangleData[offset + 1] = request.atlasY + (screenY - request.bounds.offsetY);
-                triangleData[offset + 2] = request.projectionCache.depth[vertexIndex];
-                triangleData[offset + 3] = 0;
-                offset += 4;
-            });
+        triangleVertexIndices.forEach((vertexIndex) => {
+            const screenX = projectionCache.screenX[vertexIndex];
+            const screenY = projectionCache.screenY[vertexIndex];
+            const depth = projectionCache.depth[vertexIndex];
+            nearestDepth = Math.min(nearestDepth, depth);
+            triangleData[offset] = atlasX + (screenX - bounds.offsetX);
+            triangleData[offset + 1] = atlasY + (screenY - bounds.offsetY);
+            triangleData[offset + 2] = depth;
+            triangleData[offset + 3] = 0;
+            offset += 4;
         });
+        return Number.isFinite(nearestDepth) ? nearestDepth : fallbackDepth;
     }
 
     private extractRasterizedData(
@@ -839,18 +912,61 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         } satisfies GpuRasterizedPartData;
     }
 
-    private computeNearestDepth(
-        part: ProjectionPartSource,
-        projectionCache: MeshProjectionCache,
-        fallbackDepth: number,
-    ) {
-        let nearestDepth = Number.POSITIVE_INFINITY;
-        part.triangles.forEach((triangle) => {
-            triangle.vertexIndices.forEach((vertexIndex) => {
-                nearestDepth = Math.min(nearestDepth, projectionCache.depth[vertexIndex]);
-            });
+    private createTimestampProfiler(device: GPUDeviceLike): TimestampProfiler | null {
+        if (device.features?.has?.('timestamp-query') !== true || typeof device.createQuerySet !== 'function') {
+            return null;
+        }
+
+        const queryBufferSize = TIMESTAMP_QUERY_COUNT * BigUint64Array.BYTES_PER_ELEMENT;
+        const querySet = device.createQuerySet({ type: 'timestamp', count: TIMESTAMP_QUERY_COUNT });
+        const resolveBuffer = device.createBuffer({
+            size: queryBufferSize,
+            usage: GPUBufferUsageQueryResolve | GPUBufferUsageCopySrc,
         });
-        return Number.isFinite(nearestDepth) ? nearestDepth : fallbackDepth;
+        const readbackBuffer = device.createBuffer({
+            size: queryBufferSize,
+            usage: GPUBufferUsageMapRead | GPUBufferUsageCopyDst,
+        });
+        return { querySet, resolveBuffer, readbackBuffer };
+    }
+
+    private async readTimestampProfiler(timestampProfiler: TimestampProfiler | null) {
+        if (!timestampProfiler) {
+            return {};
+        }
+
+        try {
+            await timestampProfiler.readbackBuffer.mapAsync(1);
+            const timestamps = new BigUint64Array(timestampProfiler.readbackBuffer.getMappedRange().slice(0));
+            timestampProfiler.readbackBuffer.unmap();
+
+            const elapsedMs = (beginIndex: number, endIndex: number) => {
+                const begin = timestamps[beginIndex];
+                const end = timestamps[endIndex];
+                if (end <= begin) {
+                    return undefined;
+                }
+                return Number(end - begin) / 1_000_000;
+            };
+
+            return {
+                'Step 3.8 GPU: render coverage count atlas': elapsedMs(0, 1),
+                'Step 3.9 GPU: render raw depth atlas': elapsedMs(2, 3),
+                'Step 3.10 GPU: complete part depth atlas': elapsedMs(4, 5),
+            };
+        } catch {
+            return {};
+        } finally {
+            timestampProfiler.querySet.destroy?.();
+            timestampProfiler.resolveBuffer.destroy();
+            timestampProfiler.readbackBuffer.destroy();
+        }
+    }
+
+    private filterPerfValues(values: Record<string, number | undefined>) {
+        return Object.fromEntries(
+            Object.entries(values).filter(([, value]) => Number.isFinite(value)),
+        ) as Record<string, number>;
     }
 
     private createFloatBuffer(device: GPUDeviceLike, data: Float32Array, usage: number) {

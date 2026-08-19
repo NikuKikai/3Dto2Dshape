@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { MeshProjectionCache } from '../../2DRenderShared/types';
 import type { ProjectionPartSource } from '../../modelParts';
+import { recordPerfSample } from '../../perfLogger';
+import { getSharedWebGpuContext } from '../../webgpuShared';
 
 type MeshLike = THREE.Mesh | THREE.SkinnedMesh;
 
@@ -19,14 +21,20 @@ type GpuRequest = {
     viewportHeight: number;
     viewProjectionMatrix: Float32Array;
     meshSnapshots: MeshSnapshot[];
+    snapshotMs: number;
 };
 
-type GPUAdapterLike = any;
 type GPUBufferLike = any;
 type GPUBindGroupLike = any;
 type GPUComputePipelineLike = any;
 type GPUDeviceLike = any;
 type GPUQueueLike = any;
+
+type TimestampProfiler = {
+    querySet: any;
+    resolveBuffer: GPUBufferLike;
+    readbackBuffer: GPUBufferLike;
+};
 
 type MeshGpuResources = {
     version: number;
@@ -54,6 +62,8 @@ const GPUBufferUsageCopySrc = 0x0004;
 const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageUniform = 0x0040;
 const GPUBufferUsageStorage = 0x0080;
+const GPUBufferUsageQueryResolve = 0x0200;
+const TIMESTAMP_QUERY_COUNT = 2;
 
 const flattenMatrix4 = (matrix: THREE.Matrix4) => matrix.elements.slice();
 
@@ -117,7 +127,6 @@ const toSkinnedLocalPositions = (mesh: MeshLike) => {
 };
 
 class WebGpuProjectionPipeline {
-    private adapterPromise: Promise<GPUAdapterLike | null> | null = null;
     private devicePromise: Promise<GPUDeviceLike | null> | null = null;
     private device: GPUDeviceLike | null = null;
     private queue: GPUQueueLike | null = null;
@@ -155,6 +164,7 @@ class WebGpuProjectionPipeline {
             camera.matrixWorldInverse,
         );
 
+        const snapshotStart = performance.now();
         const meshSnapshots = meshes
             .map((mesh) => {
                 const partLeafIds = (
@@ -198,6 +208,7 @@ class WebGpuProjectionPipeline {
                 } satisfies MeshSnapshot;
             })
             .filter((snapshot): snapshot is MeshSnapshot => snapshot !== null);
+        const snapshotMs = performance.now() - snapshotStart;
 
         if (meshSnapshots.length === 0) {
             return;
@@ -213,6 +224,7 @@ class WebGpuProjectionPipeline {
             viewportHeight,
             viewProjectionMatrix: new Float32Array(flattenMatrix4(viewProjectionMatrix)),
             meshSnapshots,
+            snapshotMs,
         };
 
         if (!this.inFlight) {
@@ -255,18 +267,6 @@ class WebGpuProjectionPipeline {
         this.inFlight = false;
     }
 
-    private async getAdapter() {
-        if (!this.adapterPromise) {
-            this.adapterPromise = (async () => {
-                const gpuNavigator = navigator as Navigator & {
-                    gpu?: { requestAdapter?: () => Promise<GPUAdapterLike | null> };
-                };
-                return (await gpuNavigator.gpu?.requestAdapter?.()) ?? null;
-            })();
-        }
-        return this.adapterPromise;
-    }
-
     private async getDevice() {
         if (this.device) {
             return this.device;
@@ -274,11 +274,10 @@ class WebGpuProjectionPipeline {
 
         if (!this.devicePromise) {
             this.devicePromise = (async () => {
-                const adapter = await this.getAdapter();
-                if (!adapter) {
+                const device = await getSharedWebGpuContext().getDevice();
+                if (!device) {
                     return null;
                 }
-                const device = await adapter.requestDevice();
                 this.device = device;
                 this.queue = device.queue;
                 this.computePipeline = this.createComputePipeline(device);
@@ -333,12 +332,14 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     }
 
     private async runRequest(request: GpuRequest) {
+        const totalStart = performance.now();
         const device = await this.getDevice();
         if (!device || !this.queue || !this.computePipeline || !this.computeBindGroupLayout) {
             this.resolveFrameWaiters(request.frameId, false);
             return;
         }
 
+        const prepareGpuStart = performance.now();
         const commandEncoder = device.createCommandEncoder();
         const meshResources: Array<{ mesh: MeshLike; resource: MeshGpuResources; snapshot: MeshSnapshot }> = [];
 
@@ -360,13 +361,24 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             device.queue.writeBuffer(resource.positionsBuffer, 0, snapshot.positions);
             meshResources.push({ mesh: snapshot.mesh, resource, snapshot });
         });
+        const prepareGpuMs = performance.now() - prepareGpuStart;
 
         if (meshResources.length === 0) {
             this.resolveFrameWaiters(request.frameId, false);
             return;
         }
 
-        const computePass = commandEncoder.beginComputePass();
+        const timestampProfiler = this.createTimestampProfiler(device);
+        const encodeStart = performance.now();
+        const computePass = commandEncoder.beginComputePass(timestampProfiler
+            ? {
+                timestampWrites: {
+                    querySet: timestampProfiler.querySet,
+                    beginningOfPassWriteIndex: 0,
+                    endOfPassWriteIndex: 1,
+                },
+            }
+            : undefined);
         computePass.setPipeline(this.computePipeline);
         meshResources.forEach(({ resource }) => {
             computePass.setBindGroup(0, resource.computeBindGroup);
@@ -383,7 +395,25 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                 resource.vertexCount * FLOATS_PER_PROJECTED_VERTEX * Float32Array.BYTES_PER_ELEMENT,
             );
         });
+        if (timestampProfiler) {
+            commandEncoder.resolveQuerySet(
+                timestampProfiler.querySet,
+                0,
+                TIMESTAMP_QUERY_COUNT,
+                timestampProfiler.resolveBuffer,
+                0,
+            );
+            commandEncoder.copyBufferToBuffer(
+                timestampProfiler.resolveBuffer,
+                0,
+                timestampProfiler.readbackBuffer,
+                0,
+                TIMESTAMP_QUERY_COUNT * BigUint64Array.BYTES_PER_ELEMENT,
+            );
+        }
+        const encodeMs = performance.now() - encodeStart;
 
+        const submitReadbackStart = performance.now();
         this.queue.submit([commandEncoder.finish()]);
 
         const cachesByMesh = new WeakMap<MeshLike, MeshProjectionCache>();
@@ -404,7 +434,10 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                 );
             }),
         );
+        const gpuPassMs = this.filterPerfValues(await this.readTimestampProfiler(timestampProfiler));
+        const submitReadbackMs = performance.now() - submitReadbackStart;
 
+        const finalizeStart = performance.now();
         const result: ProjectionFrameResult = {
             frameId: request.frameId,
             width: request.viewportWidth,
@@ -419,6 +452,21 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             });
 
         this.resolveFrameWaiters(request.frameId, true);
+        const finalizeMs = performance.now() - finalizeStart;
+
+        const perfValues = this.filterPerfValues({
+                'Step 1.1 CPU: collect skinned mesh vertices': request.snapshotMs,
+                'Step 1.2 CPU: write projection GPU inputs': prepareGpuMs,
+                'Step 1.3 CPU: encode projection dispatch': encodeMs,
+                'Step 1.4 CPU/GPU: submit and read projected vertices': submitReadbackMs,
+                'Step 1.5 GPU: project vertices': gpuPassMs['gpuProjectVertices'],
+                'Step 1.6 CPU: finalize projection frame': finalizeMs,
+                'Total: mesh projection': performance.now() - totalStart,
+            });
+        recordPerfSample({
+            label: 'mesh-projection',
+            values: perfValues,
+        });
     }
 
     private ensureResources(device: GPUDeviceLike, snapshot: MeshSnapshot) {
@@ -513,6 +561,56 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         uniforms[66] = vertexCount;
         uniforms[67] = 0;
         device.queue.writeBuffer(uniformsBuffer, 0, uniforms);
+    }
+
+    private createTimestampProfiler(device: GPUDeviceLike): TimestampProfiler | null {
+        if (device.features?.has?.('timestamp-query') !== true || typeof device.createQuerySet !== 'function') {
+            return null;
+        }
+
+        const queryBufferSize = TIMESTAMP_QUERY_COUNT * BigUint64Array.BYTES_PER_ELEMENT;
+        const querySet = device.createQuerySet({ type: 'timestamp', count: TIMESTAMP_QUERY_COUNT });
+        const resolveBuffer = device.createBuffer({
+            size: queryBufferSize,
+            usage: GPUBufferUsageQueryResolve | GPUBufferUsageCopySrc,
+        });
+        const readbackBuffer = device.createBuffer({
+            size: queryBufferSize,
+            usage: GPUBufferUsageMapRead | GPUBufferUsageCopyDst,
+        });
+        return { querySet, resolveBuffer, readbackBuffer };
+    }
+
+    private async readTimestampProfiler(timestampProfiler: TimestampProfiler | null) {
+        if (!timestampProfiler) {
+            return {};
+        }
+
+        try {
+            await timestampProfiler.readbackBuffer.mapAsync(1);
+            const timestamps = new BigUint64Array(timestampProfiler.readbackBuffer.getMappedRange().slice(0));
+            timestampProfiler.readbackBuffer.unmap();
+            const begin = timestamps[0];
+            const end = timestamps[1];
+            if (end <= begin) {
+                return {};
+            }
+            return {
+                gpuProjectVertices: Number(end - begin) / 1_000_000,
+            };
+        } catch {
+            return {};
+        } finally {
+            timestampProfiler.querySet.destroy?.();
+            timestampProfiler.resolveBuffer.destroy();
+            timestampProfiler.readbackBuffer.destroy();
+        }
+    }
+
+    private filterPerfValues(values: Record<string, number | undefined>) {
+        return Object.fromEntries(
+            Object.entries(values).filter(([, value]) => Number.isFinite(value)),
+        ) as Record<string, number>;
     }
 
     private resolveFrameWaiters(frameId: number, ready: boolean) {
