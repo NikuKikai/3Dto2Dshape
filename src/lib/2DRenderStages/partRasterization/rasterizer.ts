@@ -5,13 +5,15 @@ import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
 
 type GPUBufferLike = any;
-type GPUComputePipelineLike = any;
 type GPUDeviceLike = any;
+type GPURenderPipelineLike = any;
+type GPUComputePipelineLike = any;
 type GPUBindGroupLike = any;
 type GPUTextureLike = any;
 
 export type GpuRasterizedPartData = {
     occupied: Uint8Array;
+    coverageCount: Uint16Array;
     nearestDepth: number;
     width: number;
     height: number;
@@ -49,24 +51,57 @@ type PreparedRequest = RasterizeRequest & {
     atlasX: number;
     atlasY: number;
     nearestDepth: number;
-    triangleData: Float32Array;
+    maskVertexData: Float32Array;
+    rawDepthTriangleData: Float32Array;
     orientedBounds: OrientedBounds2D;
 };
 
 const WORKGROUP_SIZE = 8;
 const ATLAS_PADDING = 1;
-const MASK_FORMAT = 'rgba8unorm';
-const DEPTH_FORMAT = 'r32float';
+const MASK_FORMAT = 'r16float';
+const COMPLETED_DEPTH_FORMAT = 'r32float';
+const DEPTH_ATTACHMENT_FORMAT = 'depth32float';
 
-const GPUBufferUsageStorage = 0x0080;
-const GPUBufferUsageUniform = 0x0040;
-const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageMapRead = 0x0001;
-const GPUTextureUsageStorageBinding = 0x0008;
-const GPUTextureUsageTextureBinding = 0x0004;
+const GPUBufferUsageCopySrc = 0x0004;
+const GPUBufferUsageCopyDst = 0x0008;
+const GPUBufferUsageVertex = 0x0020;
+const GPUBufferUsageUniform = 0x0040;
+const GPUBufferUsageStorage = 0x0080;
 const GPUTextureUsageCopySrc = 0x0001;
+const GPUTextureUsageTextureBinding = 0x0004;
+const GPUTextureUsageStorageBinding = 0x0008;
+const GPUTextureUsageRenderAttachment = 0x0010;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+const readFloat16 = (bytes: Uint8Array, offset: number) => {
+    const bits = bytes[offset] | (bytes[offset + 1] << 8);
+    const sign = bits & 0x8000 ? -1 : 1;
+    const exponent = (bits >> 10) & 0x1f;
+    const fraction = bits & 0x03ff;
+
+    if (exponent === 0) {
+        return sign * 2 ** -14 * (fraction / 1024);
+    }
+    if (exponent === 0x1f) {
+        return fraction === 0 ? sign * Number.POSITIVE_INFINITY : Number.NaN;
+    }
+    return sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
+};
+
+let float16CoverageLookup: Uint16Array | null = null;
+
+const getFloat16CoverageLookup = () => {
+    if (!float16CoverageLookup) {
+        float16CoverageLookup = new Uint16Array(65536);
+        for (let bits = 0; bits < float16CoverageLookup.length; bits += 1) {
+            const bytes = new Uint8Array([bits & 0xff, bits >> 8]);
+            float16CoverageLookup[bits] = Math.max(0, Math.min(65535, Math.round(readFloat16(bytes, 0))));
+        }
+    }
+    return float16CoverageLookup;
+};
 
 const computePartBounds = (
     part: ProjectionPartSource,
@@ -112,15 +147,18 @@ const computePartBounds = (
 
 class GpuPartRasterizer {
     private devicePromise: Promise<GPUDeviceLike | null> | null = null;
-    private rasterPipeline: GPUComputePipelineLike | null = null;
+    private rasterPipeline: GPURenderPipelineLike | null = null;
+    private rawDepthPipeline: GPURenderPipelineLike | null = null;
     private completionPipeline: GPUComputePipelineLike | null = null;
-    private rasterBindGroupLayout: any = null;
     private completionBindGroupLayout: any = null;
+    private atlasUniformBuffer: GPUBufferLike | null = null;
     private maskTexture: GPUTextureLike | null = null;
     private rawDepthTexture: GPUTextureLike | null = null;
     private completedDepthTexture: GPUTextureLike | null = null;
     private atlasWidth = 1;
     private atlasHeight = 1;
+    private pendingDisposables = new Map<number, Array<{ destroy: () => void }>>();
+    private latestSubmissionId = 0;
 
     async rasterizeBatch(requests: RasterizeRequest[]) {
         const totalStart = performance.now();
@@ -145,56 +183,102 @@ class GpuPartRasterizer {
             (currentMax, request) => Math.max(currentMax, request.atlasY + request.bounds.height),
             1,
         );
-        this.ensureAtlasTextures(device, atlasWidth, atlasHeight);
+
+        const finalizeVertexDataStart = performance.now();
+        preparedRequests.forEach((request) => {
+            this.fillMaskVertexData(request.maskVertexData, request);
+            this.fillRawDepthTriangleData(request.rawDepthTriangleData, request);
+        });
+        const finalizeVertexDataMs = performance.now() - finalizeVertexDataStart;
+
+        this.ensureAtlasResources(device, atlasWidth, atlasHeight);
+        this.updateAtlasUniformBuffer(device, atlasWidth, atlasHeight);
 
         const encodeStart = performance.now();
         const commandEncoder = device.createCommandEncoder();
-        const rasterPass = commandEncoder.beginComputePass();
-        rasterPass.setPipeline(this.rasterPipeline);
+        let rasterVertexBufferCreateMs = 0;
+        let rawDepthVertexBufferCreateMs = 0;
+        let completionBufferCreateMs = 0;
+        let completionBindGroupCreateMs = 0;
+        const frameDisposables: Array<{ destroy: () => void }> = [];
+
+        const renderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: this.maskTexture.createView(),
+                    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                    loadOp: 'clear',
+                    storeOp: 'store',
+                },
+            ],
+        });
+        renderPass.setPipeline(this.rasterPipeline);
+        renderPass.setBindGroup(0, device.createBindGroup({
+            layout: this.rasterPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: { buffer: this.atlasUniformBuffer } }],
+        }));
 
         preparedRequests.forEach((request) => {
-            const triangleBuffer = this.createBuffer(device, request.triangleData, GPUBufferUsageStorage | GPUBufferUsageCopyDst);
-            const uniformBuffer = this.createBuffer(
+            const bufferCreateStart = performance.now();
+            const vertexBuffer = this.createFloatBuffer(
                 device,
-                new Float32Array([
-                    request.bounds.offsetX,
-                    request.bounds.offsetY,
-                    request.bounds.width,
-                    request.bounds.height,
-                    request.atlasX,
-                    request.atlasY,
-                    atlasWidth,
-                    atlasHeight,
-                    request.triangleData.length / 12,
-                    request.fallbackDepth,
-                    0,
-                    0,
-                ]),
-                GPUBufferUsageUniform | GPUBufferUsageCopyDst,
+                request.maskVertexData,
+                GPUBufferUsageVertex | GPUBufferUsageCopyDst,
             );
-            const bindGroup = device.createBindGroup({
-                layout: this.rasterBindGroupLayout,
-                entries: [
-                    { binding: 0, resource: { buffer: triangleBuffer } },
-                    { binding: 1, resource: { buffer: uniformBuffer } },
-                    { binding: 2, resource: this.maskTexture.createView() },
-                    { binding: 3, resource: this.rawDepthTexture.createView() },
-                ],
-            });
+            rasterVertexBufferCreateMs += performance.now() - bufferCreateStart;
+            frameDisposables.push(vertexBuffer);
 
-            rasterPass.setBindGroup(0, bindGroup);
-            rasterPass.dispatchWorkgroups(
-                Math.ceil(request.bounds.width / WORKGROUP_SIZE),
-                Math.ceil(request.bounds.height / WORKGROUP_SIZE),
+            renderPass.setScissorRect(
+                request.atlasX,
+                request.atlasY,
+                Math.max(1, request.bounds.width),
+                Math.max(1, request.bounds.height),
             );
+            renderPass.setVertexBuffer(0, vertexBuffer);
+            renderPass.draw(request.maskVertexData.length / 4);
         });
+        renderPass.end();
 
-        rasterPass.end();
+        const rawDepthRenderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [],
+            depthStencilAttachment: {
+                view: this.rawDepthTexture.createView(),
+                depthClearValue: 1,
+                depthLoadOp: 'clear',
+                depthStoreOp: 'store',
+            },
+        });
+        rawDepthRenderPass.setPipeline(this.rawDepthPipeline);
+        rawDepthRenderPass.setBindGroup(0, device.createBindGroup({
+            layout: this.rawDepthPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: { buffer: this.atlasUniformBuffer } }],
+        }));
+        preparedRequests.forEach((request) => {
+            const bufferCreateStart = performance.now();
+            const vertexBuffer = this.createFloatBuffer(
+                device,
+                request.rawDepthTriangleData,
+                GPUBufferUsageVertex | GPUBufferUsageCopyDst,
+            );
+            rawDepthVertexBufferCreateMs += performance.now() - bufferCreateStart;
+            frameDisposables.push(vertexBuffer);
+
+            rawDepthRenderPass.setScissorRect(
+                request.atlasX,
+                request.atlasY,
+                Math.max(1, request.bounds.width),
+                Math.max(1, request.bounds.height),
+            );
+            rawDepthRenderPass.setVertexBuffer(0, vertexBuffer);
+            rawDepthRenderPass.draw(request.rawDepthTriangleData.length / 4);
+        });
+        rawDepthRenderPass.end();
 
         const completionPass = commandEncoder.beginComputePass();
         completionPass.setPipeline(this.completionPipeline);
         preparedRequests.forEach((request) => {
-            const completionUniformBuffer = this.createBuffer(
+            const bufferCreateStart = performance.now();
+            const completionUniformBuffer = this.createFloatBuffer(
                 device,
                 new Float32Array([
                     request.bounds.offsetX,
@@ -216,6 +300,10 @@ class GpuPartRasterizer {
                 ]),
                 GPUBufferUsageUniform | GPUBufferUsageCopyDst,
             );
+            completionBufferCreateMs += performance.now() - bufferCreateStart;
+            frameDisposables.push(completionUniformBuffer);
+
+            const bindGroupCreateStart = performance.now();
             const completionBindGroup = device.createBindGroup({
                 layout: this.completionBindGroupLayout,
                 entries: [
@@ -225,6 +313,7 @@ class GpuPartRasterizer {
                     { binding: 3, resource: { buffer: completionUniformBuffer } },
                 ],
             });
+            completionBindGroupCreateMs += performance.now() - bindGroupCreateStart;
 
             completionPass.setBindGroup(0, completionBindGroup);
             completionPass.dispatchWorkgroups(
@@ -234,7 +323,8 @@ class GpuPartRasterizer {
         });
         completionPass.end();
 
-        const maskBytesPerRow = Math.ceil((atlasWidth * 4) / 256) * 256;
+        const maskBytesPerPixel = 2;
+        const maskBytesPerRow = Math.ceil((atlasWidth * maskBytesPerPixel) / 256) * 256;
         const maskReadbackBuffer = device.createBuffer({
             size: maskBytesPerRow * atlasHeight,
             usage: GPUBufferUsageMapRead | GPUBufferUsageCopyDst,
@@ -247,12 +337,20 @@ class GpuPartRasterizer {
         const encodeMs = performance.now() - encodeStart;
 
         const submitReadbackStart = performance.now();
+        const submissionId = this.latestSubmissionId + 1;
+        this.latestSubmissionId = submissionId;
+        this.pendingDisposables.set(submissionId, frameDisposables);
         device.queue.submit([commandEncoder.finish()]);
         await maskReadbackBuffer.mapAsync(1);
         const maskPixels = new Uint8Array(maskReadbackBuffer.getMappedRange().slice(0));
         maskReadbackBuffer.unmap();
         maskReadbackBuffer.destroy();
         const submitReadbackMs = performance.now() - submitReadbackStart;
+        void device.queue.onSubmittedWorkDone().then(() => {
+            const disposables = this.pendingDisposables.get(submissionId);
+            this.pendingDisposables.delete(submissionId);
+            disposables?.forEach((resource) => resource.destroy());
+        });
 
         const extractStart = performance.now();
         const results = new Array<GpuRasterizedPartData | null>(requests.length).fill(null);
@@ -270,7 +368,15 @@ class GpuPartRasterizer {
         recordPerfSample({
             label: 'gpu-rasterizer',
             values: {
+                requestCount: preparedRequests.length,
+                atlasWidth,
+                atlasHeight,
                 prepareRequests: prepareMs,
+                finalizeVertexData: finalizeVertexDataMs,
+                rasterVertexBufferCreate: rasterVertexBufferCreateMs,
+                rawDepthVertexBufferCreate: rawDepthVertexBufferCreateMs,
+                completionBufferCreate: completionBufferCreateMs,
+                completionBindGroupCreate: completionBindGroupCreateMs,
                 encode: encodeMs,
                 submitReadback: submitReadbackMs,
                 extractResults: extractMs,
@@ -289,111 +395,151 @@ class GpuPartRasterizer {
     }
 
     private ensurePipelines(device: GPUDeviceLike) {
-        if (this.rasterPipeline && this.completionPipeline) {
-            return;
-        }
-
-        this.rasterPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: {
-                module: device.createShaderModule({
-                    code: `
-struct Uniforms {
-    offsetX: f32,
-    offsetY: f32,
-    width: f32,
-    height: f32,
-    atlasX: f32,
-    atlasY: f32,
+        if (!this.rasterPipeline) {
+            this.rasterPipeline = device.createRenderPipeline({
+                layout: 'auto',
+                vertex: {
+                    module: device.createShaderModule({
+                        code: `
+struct AtlasUniforms {
     atlasWidth: f32,
     atlasHeight: f32,
-    triangleCount: f32,
-    fallbackDepth: f32,
     padding0: vec2<f32>,
 }
 
-@group(0) @binding(0) var<storage, read> triangles: array<vec4<f32>>;
-@group(0) @binding(1) var<uniform> uniforms: Uniforms;
-@group(0) @binding(2) var maskAtlas: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(3) var depthAtlas: texture_storage_2d<r32float, write>;
-
-fn triangleSignedArea(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
-    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+struct VertexInput {
+    @location(0) position: vec2<f32>,
 }
 
-fn isPointInTriangle(point: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
-    let area0 = triangleSignedArea(point, a, b);
-    let area1 = triangleSignedArea(point, b, c);
-    let area2 = triangleSignedArea(point, c, a);
-    let hasNegative = area0 < 0.0 || area1 < 0.0 || area2 < 0.0;
-    let hasPositive = area0 > 0.0 || area1 > 0.0 || area2 > 0.0;
-    return !(hasNegative && hasPositive);
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
 }
 
-fn interpolateDepth(point: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, da: f32, db: f32, dc: f32) -> f32 {
-    let area = triangleSignedArea(a, b, c);
-    if (abs(area) < 0.00001) {
-        return min(da, min(db, dc));
-    }
-    let w0 = triangleSignedArea(point, b, c) / area;
-    let w1 = triangleSignedArea(point, c, a) / area;
-    let w2 = triangleSignedArea(point, a, b) / area;
-    return da * w0 + db * w1 + dc * w2;
+@group(0) @binding(0) var<uniform> uniforms: AtlasUniforms;
+
+@vertex
+fn main(input: VertexInput) -> VertexOutput {
+    let clipX = (input.position.x / uniforms.atlasWidth) * 2.0 - 1.0;
+    let clipY = 1.0 - (input.position.y / uniforms.atlasHeight) * 2.0;
+    var output: VertexOutput;
+    output.position = vec4<f32>(clipX, clipY, 0.0, 1.0);
+    return output;
+}
+                        `,
+                    }),
+                    entryPoint: 'main',
+                    buffers: [
+                        {
+                            arrayStride: 16,
+                            attributes: [
+                                { shaderLocation: 0, offset: 0, format: 'float32x2' },
+                            ],
+                        },
+                    ],
+                },
+                fragment: {
+                    module: device.createShaderModule({
+                        code: `
+struct FragmentOutput {
+    @location(0) mask: f32,
 }
 
-@compute @workgroup_size(${WORKGROUP_SIZE}, ${WORKGROUP_SIZE}, 1)
-fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
-    if (f32(globalId.x) >= uniforms.width || f32(globalId.y) >= uniforms.height) {
-        return;
-    }
-
-    let samplePoint = vec2<f32>(
-        uniforms.offsetX + f32(globalId.x) + 0.5,
-        uniforms.offsetY + f32(globalId.y) + 0.5
-    );
-    var occupied = false;
-    var bestDepth = 1e20;
-
-    for (var triangleIndex = 0u; triangleIndex < u32(uniforms.triangleCount); triangleIndex += 1u) {
-        let base = triangleIndex * 3u;
-        let t0 = triangles[base];
-        let t1 = triangles[base + 1u];
-        let t2 = triangles[base + 2u];
-        let p0 = t0.xy;
-        let p1 = t1.xy;
-        let p2 = t2.xy;
-        if (!isPointInTriangle(samplePoint, p0, p1, p2)) {
-            continue;
+@fragment
+fn main() -> FragmentOutput {
+    var output: FragmentOutput;
+    output.mask = 1.0;
+    return output;
+}
+                        `,
+                    }),
+                    entryPoint: 'main',
+                    targets: [
+                        {
+                            format: MASK_FORMAT,
+                            blend: {
+                                color: {
+                                    operation: 'add',
+                                    srcFactor: 'one',
+                                    dstFactor: 'one',
+                                },
+                                alpha: {
+                                    operation: 'add',
+                                    srcFactor: 'one',
+                                    dstFactor: 'one',
+                                },
+                            },
+                        },
+                    ],
+                },
+                primitive: {
+                    topology: 'triangle-list',
+                    cullMode: 'none',
+                },
+            });
         }
 
-        let depth = interpolateDepth(samplePoint, p0, p1, p2, t0.z, t1.z, t2.z);
-        if (depth < bestDepth) {
-            bestDepth = depth;
-        }
-        occupied = true;
-    }
-
-    let atlasCoord = vec2<i32>(i32(uniforms.atlasX) + i32(globalId.x), i32(uniforms.atlasY) + i32(globalId.y));
-    if (occupied) {
-        textureStore(maskAtlas, atlasCoord, vec4<f32>(1.0, 1.0, 1.0, 1.0));
-        textureStore(depthAtlas, atlasCoord, vec4<f32>(bestDepth, 0.0, 0.0, 0.0));
-    } else {
-        textureStore(maskAtlas, atlasCoord, vec4<f32>(0.0));
-        textureStore(depthAtlas, atlasCoord, vec4<f32>(1e20, 0.0, 0.0, 0.0));
-    }
+        if (!this.rawDepthPipeline) {
+            this.rawDepthPipeline = device.createRenderPipeline({
+                layout: 'auto',
+                vertex: {
+                    module: device.createShaderModule({
+                        code: `
+struct AtlasUniforms {
+    atlasWidth: f32,
+    atlasHeight: f32,
+    padding0: vec2<f32>,
 }
-                    `,
-                }),
-                entryPoint: 'main',
-            },
-        });
-        this.rasterBindGroupLayout = this.rasterPipeline.getBindGroupLayout(0);
 
-        this.completionPipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: {
-                module: device.createShaderModule({
-                    code: `
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) rawDepth: f32,
+}
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: AtlasUniforms;
+
+@vertex
+fn main(input: VertexInput) -> VertexOutput {
+    let clipX = (input.position.x / uniforms.atlasWidth) * 2.0 - 1.0;
+    let clipY = 1.0 - (input.position.y / uniforms.atlasHeight) * 2.0;
+    var output: VertexOutput;
+    output.position = vec4<f32>(clipX, clipY, clamp(input.rawDepth * 0.5 + 0.5, 0.0, 1.0), 1.0);
+    return output;
+}
+                        `,
+                    }),
+                    entryPoint: 'main',
+                    buffers: [
+                        {
+                            arrayStride: 16,
+                            attributes: [
+                                { shaderLocation: 0, offset: 0, format: 'float32x2' },
+                                { shaderLocation: 1, offset: 8, format: 'float32' },
+                            ],
+                        },
+                    ],
+                },
+                primitive: {
+                    topology: 'triangle-list',
+                    cullMode: 'none',
+                },
+                depthStencil: {
+                    format: DEPTH_ATTACHMENT_FORMAT,
+                    depthWriteEnabled: true,
+                    depthCompare: 'less',
+                },
+            });
+        }
+
+        if (!this.completionPipeline) {
+            this.completionPipeline = device.createComputePipeline({
+                layout: 'auto',
+                compute: {
+                    module: device.createShaderModule({
+                        code: `
 struct Uniforms {
     offsetX: f32,
     offsetY: f32,
@@ -413,7 +559,7 @@ struct Uniforms {
 }
 
 @group(0) @binding(0) var maskAtlas: texture_2d<f32>;
-@group(0) @binding(1) var rawDepthAtlas: texture_2d<f32>;
+@group(0) @binding(1) var rawDepthAtlas: texture_depth_2d;
 @group(0) @binding(2) var completedDepthAtlas: texture_storage_2d<r32float, write>;
 @group(0) @binding(3) var<uniform> uniforms: Uniforms;
 
@@ -422,11 +568,11 @@ fn clampPixel(x: i32, lower: i32, upper: i32) -> i32 {
 }
 
 fn isValid(atlasCoord: vec2<i32>) -> bool {
-    return textureLoad(maskAtlas, atlasCoord, 0).a > 0.5;
+    return textureLoad(maskAtlas, atlasCoord, 0).r > 0.5;
 }
 
 fn sampleRawDepth(atlasCoord: vec2<i32>) -> f32 {
-    return textureLoad(rawDepthAtlas, atlasCoord, 0).r;
+    return textureLoad(rawDepthAtlas, atlasCoord, 0) * 2.0 - 1.0;
 }
 
 fn isInsideObb(samplePoint: vec2<f32>) -> bool {
@@ -503,14 +649,15 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     );
 }
                     `,
-                }),
-                entryPoint: 'main',
-            },
-        });
-        this.completionBindGroupLayout = this.completionPipeline.getBindGroupLayout(0);
+                    }),
+                    entryPoint: 'main',
+                },
+            });
+            this.completionBindGroupLayout = this.completionPipeline.getBindGroupLayout(0);
+        }
     }
 
-    private ensureAtlasTextures(device: GPUDeviceLike, atlasWidth: number, atlasHeight: number) {
+    private ensureAtlasResources(device: GPUDeviceLike, atlasWidth: number, atlasHeight: number) {
         if (
             this.maskTexture &&
             this.rawDepthTexture &&
@@ -528,20 +675,37 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         this.maskTexture = device.createTexture({
             size: { width: atlasWidth, height: atlasHeight, depthOrArrayLayers: 1 },
             format: MASK_FORMAT,
-            usage: GPUTextureUsageStorageBinding | GPUTextureUsageTextureBinding | GPUTextureUsageCopySrc,
+            usage: GPUTextureUsageRenderAttachment | GPUTextureUsageTextureBinding | GPUTextureUsageCopySrc,
         });
         this.rawDepthTexture = device.createTexture({
             size: { width: atlasWidth, height: atlasHeight, depthOrArrayLayers: 1 },
-            format: DEPTH_FORMAT,
-            usage: GPUTextureUsageStorageBinding | GPUTextureUsageTextureBinding | GPUTextureUsageCopySrc,
+            format: DEPTH_ATTACHMENT_FORMAT,
+            usage: GPUTextureUsageRenderAttachment | GPUTextureUsageTextureBinding,
         });
         this.completedDepthTexture = device.createTexture({
             size: { width: atlasWidth, height: atlasHeight, depthOrArrayLayers: 1 },
-            format: DEPTH_FORMAT,
+            format: COMPLETED_DEPTH_FORMAT,
             usage: GPUTextureUsageStorageBinding | GPUTextureUsageTextureBinding,
         });
         this.atlasWidth = atlasWidth;
         this.atlasHeight = atlasHeight;
+    }
+
+    private updateAtlasUniformBuffer(device: GPUDeviceLike, atlasWidth: number, atlasHeight: number) {
+        if (!this.atlasUniformBuffer) {
+            this.atlasUniformBuffer = this.createFloatBuffer(
+                device,
+                new Float32Array([atlasWidth, atlasHeight, 0, 0]),
+                GPUBufferUsageUniform | GPUBufferUsageCopyDst,
+            );
+            return;
+        }
+
+        device.queue.writeBuffer(
+            this.atlasUniformBuffer,
+            0,
+            new Float32Array([atlasWidth, atlasHeight, 0, 0]),
+        );
     }
 
     private prepareRequests(requests: RasterizeRequest[]) {
@@ -558,19 +722,14 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             }
 
             const projectedVertices = new Map<number, { x: number; y: number }>();
-            const triangleData = new Float32Array(request.part.triangles.length * 12);
-            let offset = 0;
+            const maskVertexData = new Float32Array(request.part.triangles.length * 12);
+            const rawDepthTriangleData = new Float32Array(request.part.triangles.length * 12);
             request.part.triangles.forEach((triangle) => {
                 triangle.vertexIndices.forEach((vertexIndex) => {
                     projectedVertices.set(vertexIndex, {
                         x: request.projectionCache.screenX[vertexIndex],
                         y: request.projectionCache.screenY[vertexIndex],
                     });
-                    triangleData[offset] = request.projectionCache.screenX[vertexIndex];
-                    triangleData[offset + 1] = request.projectionCache.screenY[vertexIndex];
-                    triangleData[offset + 2] = request.projectionCache.depth[vertexIndex];
-                    triangleData[offset + 3] = 0;
-                    offset += 4;
                 });
             });
             const orientedBounds = computeOrientedBounds2D([...projectedVertices.values()]);
@@ -591,7 +750,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                 atlasX: cursorX,
                 atlasY: cursorY,
                 nearestDepth: this.computeNearestDepth(request.part, request.projectionCache, request.fallbackDepth),
-                triangleData,
+                maskVertexData,
+                rawDepthTriangleData,
                 orientedBounds,
             });
 
@@ -602,6 +762,36 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         return preparedRequests;
     }
 
+    private fillMaskVertexData(vertexData: Float32Array, request: PreparedRequest) {
+        let offset = 0;
+        request.part.triangles.forEach((triangle) => {
+            triangle.vertexIndices.forEach((vertexIndex) => {
+                const screenX = request.projectionCache.screenX[vertexIndex];
+                const screenY = request.projectionCache.screenY[vertexIndex];
+                vertexData[offset] = request.atlasX + (screenX - request.bounds.offsetX);
+                vertexData[offset + 1] = request.atlasY + (screenY - request.bounds.offsetY);
+                vertexData[offset + 2] = 0;
+                vertexData[offset + 3] = 0;
+                offset += 4;
+            });
+        });
+    }
+
+    private fillRawDepthTriangleData(triangleData: Float32Array, request: PreparedRequest) {
+        let offset = 0;
+        request.part.triangles.forEach((triangle) => {
+            triangle.vertexIndices.forEach((vertexIndex) => {
+                const screenX = request.projectionCache.screenX[vertexIndex];
+                const screenY = request.projectionCache.screenY[vertexIndex];
+                triangleData[offset] = request.atlasX + (screenX - request.bounds.offsetX);
+                triangleData[offset + 1] = request.atlasY + (screenY - request.bounds.offsetY);
+                triangleData[offset + 2] = request.projectionCache.depth[vertexIndex];
+                triangleData[offset + 3] = 0;
+                offset += 4;
+            });
+        });
+    }
+
     private extractRasterizedData(
         maskPixels: Uint8Array,
         maskBytesPerRow: number,
@@ -610,13 +800,23 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         atlasHeight: number,
     ) {
         const occupied = new Uint8Array(request.bounds.width * request.bounds.height);
+        const coverageCount = new Uint16Array(request.bounds.width * request.bounds.height);
+        const maskWords = new Uint16Array(
+            maskPixels.buffer,
+            maskPixels.byteOffset,
+            Math.floor(maskPixels.byteLength / Uint16Array.BYTES_PER_ELEMENT),
+        );
+        const maskWordsPerRow = maskBytesPerRow / Uint16Array.BYTES_PER_ELEMENT;
+        const coverageLookup = getFloat16CoverageLookup();
 
         for (let localY = 0; localY < request.bounds.height; localY += 1) {
-            const atlasRow = request.atlasY + localY;
+            const sourceRowOffset = (request.atlasY + localY) * maskWordsPerRow + request.atlasX;
+            const targetRowOffset = localY * request.bounds.width;
             for (let localX = 0; localX < request.bounds.width; localX += 1) {
-                const sourceOffset = atlasRow * maskBytesPerRow + (request.atlasX + localX) * 4;
-                const targetIndex = localY * request.bounds.width + localX;
-                if (maskPixels[sourceOffset + 3] === 0) {
+                const targetIndex = targetRowOffset + localX;
+                const count = coverageLookup[maskWords[sourceRowOffset + localX]];
+                coverageCount[targetIndex] = count;
+                if (count === 0) {
                     continue;
                 }
                 occupied[targetIndex] = 1;
@@ -625,6 +825,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
 
         return {
             occupied,
+            coverageCount,
             nearestDepth: request.nearestDepth,
             width: request.bounds.width,
             height: request.bounds.height,
@@ -652,7 +853,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         return Number.isFinite(nearestDepth) ? nearestDepth : fallbackDepth;
     }
 
-    private createBuffer(device: GPUDeviceLike, data: Float32Array, usage: number) {
+    private createFloatBuffer(device: GPUDeviceLike, data: Float32Array, usage: number) {
         const buffer = device.createBuffer({
             size: data.byteLength,
             usage,
