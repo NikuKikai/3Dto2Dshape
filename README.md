@@ -2,29 +2,36 @@
 
 ```mermaid
 flowchart TD
-    A["Frame Scheduling (CPU)"]
-    B["Mesh Projection (GPU)"]
-    C["Part Rasterization (GPU)"]
-    D["Part Shaping (CPU)"]
-    E["Part Filtering (CPU)"]
-    F["Composition (GPU)"]
-    G["Right Canvas"]
+    A["CPU: Frame Scheduling"]
+    B["GPU: Mesh Projection"]
+    C["CPU: Projection Readback"]
+    D["CPU: Shared-Chain Constraint Build"]
+    E["GPU: Part Rasterization"]
+    F["CPU: Contour And Part Shaping"]
+    G["CPU: Part Filtering"]
+    H["GPU: Composition"]
+    I["Right Canvas"]
 
     A -->|"scene, camera, root, parts, maskState, settings, frameId"| B
-    B -->|"mesh screen coords + depth"| C
-    C -->|"part masks"| D
-    C -->|"depthAtlas"| F
-    D -->|"ProjectedPartShape[]"| E
-    E -->|"filtered ProjectedPartShape[]"| F
-    F -->|"final 2D render"| G
+    B -->|"projected vertex buffers: screenX, screenY, depth"| C
+    C -->|"mesh projection cache"| D
+    C -->|"mesh screen coords + depth"| E
+    D -->|"projected shared-chain masks and simplified shared polylines"| F
+    E -->|"part masks"| F
+    E -->|"depthAtlas"| H
+    F -->|"ProjectedPartShape[]"| G
+    G -->|"filtered ProjectedPartShape[]"| H
+    H -->|"final 2D render"| I
 ```
 
 | Processing | Main files |
 | --- | --- |
-| `Frame Scheduling (CPU)` | [ProjectionOverlay.tsx](src/components/ProjectionOverlay.tsx), [overlayPipeline.ts](src/lib/2DRenderPipeline/overlayPipeline.ts) |
-| `Mesh Projection (GPU)` | [2DRenderStages/meshProjection/](src/lib/2DRenderStages/meshProjection/) |
-| `Part Rasterization (GPU)` | [2DRenderStages/partRasterization/](src/lib/2DRenderStages/partRasterization/) |
-| `Part Build (CPU)` | [2DRenderStages/partShaping/](src/lib/2DRenderStages/partShaping/) |
-| `Part Filtering (CPU)` | [2DRenderStages/partFiltering/](src/lib/2DRenderStages/partFiltering/) |
-| `Composition (GPU)` | [2DRenderStages/composition/](src/lib/2DRenderStages/composition/) |
+| `CPU: Frame Scheduling` | [ProjectionOverlay.tsx](src/components/ProjectionOverlay.tsx), [overlayPipeline.ts](src/lib/2DRenderPipeline/overlayPipeline.ts) |
+| `GPU: Mesh Projection` | [2DRenderStages/meshProjection/](src/lib/2DRenderStages/meshProjection/) |
+| `CPU: Projection Readback` | [2DRenderStages/meshProjection/](src/lib/2DRenderStages/meshProjection/) |
+| `CPU: Shared-Chain Constraint Build` | [2DRenderStages/partShaping/sharedChains.ts](src/lib/2DRenderStages/partShaping/sharedChains.ts), [modelParts.ts](src/lib/modelParts.ts) |
+| `GPU: Part Rasterization` | [2DRenderStages/partRasterization/](src/lib/2DRenderStages/partRasterization/) |
+| `CPU: Contour And Part Shaping` | [2DRenderStages/partShaping/](src/lib/2DRenderStages/partShaping/) |
+| `CPU: Part Filtering` | [2DRenderStages/partFiltering/](src/lib/2DRenderStages/partFiltering/) |
+| `GPU: Composition` | [2DRenderStages/composition/](src/lib/2DRenderStages/composition/) |
 | `Shared Data And Helpers` | [2DRenderShared/](src/lib/2DRenderShared/) |
