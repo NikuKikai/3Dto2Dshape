@@ -17,7 +17,6 @@ export const shapeProjectedParts = async (
         return null;
     }
 
-    const totalStart = performance.now();
     const filteredParts = parts.filter(
         (part) =>
             part.triangleCount >= settings.minTriangleCount &&
@@ -93,16 +92,14 @@ export const shapeProjectedParts = async (
     const buildTotalMs = performance.now() - buildStart;
 
     recordPerfSample({
-        label: 'part-projection',
+        label: 'part-shaping',
         values: {
-            'Step 3 CPU: prepare visible parts': prepareMs,
-            'Step 4 CPU/GPU: rasterize part masks and depth atlas': rasterMs,
-            'Step 5.1 CPU: project shared boundary chains': buildSharedChainsMs,
-            'Step 5.2 CPU: extract contour loops': extractLoopsMs,
-            'Step 5.3 CPU: simplify constrained loops': simplifyLoopsMs,
-            'Step 5.4 CPU: finalize renderable parts': finalizeShapeMs,
-            'Step 5 CPU: build 2D part shapes': buildTotalMs,
-            'Total: part shaping': performance.now() - totalStart,
+            'Step 5.1 CPU: prepare rasterized part data': prepareMs,
+            'Step 5.2 CPU: prepare shared-chain constraints': buildSharedChainsMs,
+            'Step 5.3 CPU: extract contour loops': extractLoopsMs,
+            'Step 5.4 CPU: simplify constrained loops': simplifyLoopsMs,
+            'Step 5.5 CPU: assemble renderable part shapes': finalizeShapeMs,
+            'Total: part shaping': buildTotalMs + prepareMs,
         },
     });
 

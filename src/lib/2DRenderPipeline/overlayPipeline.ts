@@ -145,7 +145,7 @@ export class OverlayRenderPipeline {
                         'Meta: queued frame delay': queueDelayMs,
                         'Step 1 CPU/GPU: wait for mesh projection': waitMs,
                         'Step 2 CPU: fetch projected mesh frame': frameLookupMs,
-                        'Step 3 CPU/GPU: build 2D part shapes': shapingMs,
+                        'Step 3-5 CPU/GPU: rasterize and shape 2D parts': shapingMs,
                         'Step 6 CPU: filter small screen loops': filterMs,
                         'Step 7 GPU: compose final 2D render': composeMs,
                         'Meta: dropped queued frames': this.droppedQueuedFrames,
