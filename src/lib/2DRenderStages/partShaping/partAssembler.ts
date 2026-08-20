@@ -2,36 +2,26 @@ import type { GpuRasterizedPartData } from '../partRasterization/rasterizer';
 import type { ProjectionPartSource } from '../../modelParts';
 import { polygonArea } from '../../2DRenderShared/geometry';
 import type {
-    MeshProjectionCache,
     ProjectedPartShape,
     ProjectionMaskState,
     ProjectionOverlaySettings,
 } from '../../2DRenderShared/types';
-import { buildProjectedSharedChainsForPart } from './sharedChains';
 import { collectContourAnchorIndices, simplifyLoopByAnchorIndices } from './contourSimplification';
 import { extractLoopsFromMask } from './contourExtraction';
 
 export const buildProjectedPartShapeFromRasterData = (
     part: ProjectionPartSource,
     state: ProjectionMaskState,
-    projectionCache: MeshProjectionCache,
     settings: ProjectionOverlaySettings,
     rasterData: GpuRasterizedPartData,
 ) => {
     const sharedChainsStart = performance.now();
-    const projectedSharedChains = buildProjectedSharedChainsForPart(
-        part,
-        part.leafId,
-        state,
-        projectionCache,
-        {
-            width: rasterData.width,
-            height: rasterData.height,
-            offsetX: rasterData.offsetX,
-            offsetY: rasterData.offsetY,
-        },
-        settings.simplifyEpsilon,
-    );
+    void part;
+    void state;
+    const projectedSharedChains = {
+        mask: rasterData.sharedChainMask,
+        chains: [],
+    };
     const buildSharedChainsMs = performance.now() - sharedChainsStart;
 
     const extractLoopsStart = performance.now();

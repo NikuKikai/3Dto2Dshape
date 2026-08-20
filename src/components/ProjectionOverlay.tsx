@@ -5,6 +5,7 @@ import { OverlayRenderPipeline } from '../lib/2DRenderPipeline/overlayPipeline';
 import type { ProjectionPartSource } from '../lib/modelParts';
 
 export type ProjectionOverlayHandle = {
+    isBusy: () => boolean;
     renderFrame: (
         renderer: THREE.WebGLRenderer,
         scene: THREE.Scene,
@@ -25,6 +26,7 @@ const ProjectionOverlay = forwardRef<ProjectionOverlayHandle>(function Projectio
     const overlayPipelineRef = useRef(new OverlayRenderPipeline());
 
     useImperativeHandle(ref, () => ({
+        isBusy: () => overlayPipelineRef.current.isBusy(),
         renderFrame: (
             _renderer,
             _scene,

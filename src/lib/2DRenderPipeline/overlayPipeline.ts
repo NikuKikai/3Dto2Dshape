@@ -3,7 +3,7 @@ import type { ProjectionPartSource } from '../modelParts';
 import { recordPerfSample } from '../perfLogger';
 import type { ProjectionMaskState, ProjectionOverlaySettings } from '../2DRenderShared/types';
 import { clear2DRenderComposition, compose2DRenderOverlay } from '../2DRenderStages/composition';
-import { getWebGpuScreenProjector } from '../2DRenderStages/meshProjection/projector';
+import { getCpuScreenProjector, getWebGpuScreenProjector } from '../2DRenderStages/meshProjection';
 import { filterSmallProjectedPartShapes } from '../2DRenderStages/partFiltering';
 import { shapeProjectedParts } from '../2DRenderStages/partShaping';
 
@@ -24,6 +24,10 @@ export class OverlayRenderPipeline {
     private processing = false;
     private droppedQueuedFrames = 0;
 
+    isBusy() {
+        return this.processing || this.queuedJob !== null;
+    }
+
     async enqueue(
         canvas: HTMLCanvasElement | null,
         root: THREE.Object3D | null,
@@ -39,8 +43,9 @@ export class OverlayRenderPipeline {
             return;
         }
 
-        if (this.queuedJob) {
+        if (this.isBusy()) {
             this.droppedQueuedFrames += 1;
+            return;
         }
 
         this.queuedJob = {
@@ -83,7 +88,9 @@ export class OverlayRenderPipeline {
                     continue;
                 }
 
-                const meshProjectionStage = getWebGpuScreenProjector();
+                const meshProjectionStage = job.settings.meshProjectionMode === 'cpu'
+                    ? getCpuScreenProjector()
+                    : getWebGpuScreenProjector();
                 if (!meshProjectionStage.isSupported()) {
                     await clear2DRenderComposition(canvas, job.viewportWidth, job.viewportHeight);
                     continue;

@@ -20,7 +20,7 @@ import {
     type ProjectionOverlaySettings,
 } from './lib/2DRenderShared/types';
 import { createProjectionMaskState } from './lib/2DRenderShared/maskState';
-import { getWebGpuScreenProjector } from './lib/2DRenderStages/meshProjection/projector';
+import { getCpuScreenProjector, getWebGpuScreenProjector } from './lib/2DRenderStages/meshProjection';
 
 type MaterialState = {
     visible: boolean;
@@ -280,6 +280,7 @@ function App() {
     const projectionMaskStateRef = useRef<ProjectionMaskState | null>(null);
     const projectionSettingsRef = useRef<ProjectionOverlaySettings>({
         enabled: true,
+        meshProjectionMode: 'cpu',
         simplifyEpsilon: 4,
         strokeWidth: 1.25,
         showContours: true,
@@ -825,6 +826,7 @@ function App() {
         };
 
         const clock = new THREE.Clock();
+        const cpuProjector = getCpuScreenProjector();
         const webGpuProjector = getWebGpuScreenProjector();
         let projectionFrameId = 0;
         let submittedProjectionTick = -1;
@@ -859,9 +861,18 @@ function App() {
                 projectionTick !== submittedProjectionTick || forceProjectionRefreshRef.current;
 
             if (shouldSubmitProjection && projectionMaskStateRef.current) {
+                const projectionSettings = projectionSettingsRef.current;
+                const meshProjector = projectionSettings.meshProjectionMode === 'cpu'
+                    ? cpuProjector
+                    : webGpuProjector;
+
+                if (meshProjector.isBusy() || projectionOverlayRef.current?.isBusy()) {
+                    return;
+                }
+
                 submittedProjectionTick = projectionTick;
                 forceProjectionRefreshRef.current = false;
-                webGpuProjector.requestFrame(
+                meshProjector.requestFrame(
                     projectionPartsRef.current,
                     camera,
                     resultWidth,
@@ -877,7 +888,7 @@ function App() {
                     resultHeight,
                     projectionPartsRef.current,
                     projectionMaskStateRef.current,
-                    projectionSettingsRef.current,
+                    projectionSettings,
                     visibleLeafIdsRef.current,
                     projectionFrameId,
                 );

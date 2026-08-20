@@ -249,6 +249,18 @@ function PartPanel({
         >
           Contours
         </button>
+        <button
+          type="button"
+          className={projectionSettings.meshProjectionMode === 'cpu' ? 'part-chip active' : 'part-chip'}
+          onClick={() =>
+            onProjectionSettingsChange({
+              ...projectionSettings,
+              meshProjectionMode: projectionSettings.meshProjectionMode === 'cpu' ? 'gpu' : 'cpu',
+            })
+          }
+        >
+          Mesh {projectionSettings.meshProjectionMode.toUpperCase()}
+        </button>
         <label className="projection-slider">
           <span>Simplify {projectionSettings.simplifyEpsilon.toFixed(1)}</span>
           <input

@@ -21,6 +21,7 @@ type GpuRequest = {
     viewportHeight: number;
     viewProjectionMatrix: Float32Array;
     meshSnapshots: MeshSnapshot[];
+    parts: ProjectionPartSource[];
     snapshotMs: number;
 };
 
@@ -41,20 +42,34 @@ type MeshGpuResources = {
     vertexCount: number;
     positionsBuffer: GPUBufferLike;
     uniformsBuffer: GPUBufferLike;
+};
+
+export type GpuMeshProjection = {
     projectedOutputBuffer: GPUBufferLike;
-    projectedReadbackBuffer: GPUBufferLike;
-    computeBindGroup: GPUBindGroupLike;
+    vertexCount: number;
+};
+
+export type PartProjectionBounds = {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    nearestDepth: number;
 };
 
 export type ProjectionFrameResult = {
     frameId: number;
     width: number;
     height: number;
+    viewProjectionMatrix: Float32Array;
     getProjectionCache: (mesh: MeshLike) => MeshProjectionCache | null;
+    getGpuProjection: (mesh: MeshLike) => GpuMeshProjection | null;
+    getPartBounds: (leafId: string) => PartProjectionBounds | null;
+    dispose: () => void;
 };
 
 const WORKGROUP_SIZE = 64;
-const FLOATS_PER_PROJECTED_VERTEX = 4;
+const FLOATS_PER_PROJECTED_VERTEX = 3;
 const FLOATS_PER_UNIFORMS = 16 * 4 + 4;
 const FLOATS_PER_MAT4 = 16;
 const GPUBufferUsageMapRead = 0x0001;
@@ -63,7 +78,7 @@ const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageUniform = 0x0040;
 const GPUBufferUsageStorage = 0x0080;
 const GPUBufferUsageQueryResolve = 0x0200;
-const TIMESTAMP_QUERY_COUNT = 2;
+const TIMESTAMP_QUERY_COUNT = 4;
 
 const flattenMatrix4 = (matrix: THREE.Matrix4) => matrix.elements.slice();
 
@@ -131,15 +146,22 @@ class WebGpuProjectionPipeline {
     private device: GPUDeviceLike | null = null;
     private queue: GPUQueueLike | null = null;
     private computePipeline: GPUComputePipelineLike | null = null;
+    private boundsPipeline: GPUComputePipelineLike | null = null;
     private computeBindGroupLayout: any = null;
+    private boundsBindGroupLayout: any = null;
     private resourcesByMesh = new WeakMap<MeshLike, MeshGpuResources>();
     private completedFrames = new Map<number, ProjectionFrameResult>();
     private waitersByFrame = new Map<number, Array<(ready: boolean) => void>>();
+    private droppedFrames = new Set<number>();
     private pendingRequest: GpuRequest | null = null;
     private inFlight = false;
 
     isSupported() {
         return typeof navigator !== 'undefined' && 'gpu' in navigator;
+    }
+
+    isBusy() {
+        return this.inFlight || this.pendingRequest !== null;
     }
 
     requestFrame(
@@ -150,11 +172,18 @@ class WebGpuProjectionPipeline {
         frameId: number,
     ) {
         if (!this.isSupported() || viewportWidth <= 0 || viewportHeight <= 0 || parts.length === 0) {
+            this.markFrameDropped(frameId);
             return;
         }
 
         const meshes = toUniqueMeshes(parts);
         if (meshes.length === 0) {
+            this.markFrameDropped(frameId);
+            return;
+        }
+
+        if (this.isBusy()) {
+            this.markFrameDropped(frameId);
             return;
         }
 
@@ -211,11 +240,8 @@ class WebGpuProjectionPipeline {
         const snapshotMs = performance.now() - snapshotStart;
 
         if (meshSnapshots.length === 0) {
+            this.markFrameDropped(frameId);
             return;
-        }
-
-        if (this.pendingRequest) {
-            this.resolveFrameWaiters(this.pendingRequest.frameId, false);
         }
 
         this.pendingRequest = {
@@ -224,6 +250,7 @@ class WebGpuProjectionPipeline {
             viewportHeight,
             viewProjectionMatrix: new Float32Array(flattenMatrix4(viewProjectionMatrix)),
             meshSnapshots,
+            parts,
             snapshotMs,
         };
 
@@ -235,6 +262,10 @@ class WebGpuProjectionPipeline {
     async waitForFrame(frameId: number) {
         if (this.completedFrames.has(frameId)) {
             return true;
+        }
+        if (this.droppedFrames.has(frameId)) {
+            this.droppedFrames.delete(frameId);
+            return false;
         }
 
         return await new Promise<boolean>((resolve) => {
@@ -282,6 +313,8 @@ class WebGpuProjectionPipeline {
                 this.queue = device.queue;
                 this.computePipeline = this.createComputePipeline(device);
                 this.computeBindGroupLayout = this.computePipeline.getBindGroupLayout(0);
+                this.boundsPipeline = this.createBoundsPipeline(device);
+                this.boundsBindGroupLayout = this.boundsPipeline.getBindGroupLayout(0);
                 return device;
             })();
         }
@@ -306,8 +339,15 @@ struct Uniforms {
 }
 
 @group(0) @binding(0) var<storage, read> positions: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read_write> projected: array<vec4<f32>>;
 @group(0) @binding(2) var<uniform> uniforms: Uniforms;
+
+struct ProjectedVertex {
+    screenX: f32,
+    screenY: f32,
+    depth: f32,
+}
+
+@group(0) @binding(1) var<storage, read_write> projected: array<ProjectedVertex>;
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
@@ -322,7 +362,62 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     let ndc = clipPosition.xyz / clipPosition.www;
     let screenX = (ndc.x + 1.0) * 0.5 * uniforms.viewport.x;
     let screenY = (1.0 - ndc.y) * 0.5 * uniforms.viewport.y;
-    projected[index] = vec4<f32>(screenX, screenY, ndc.z, clipPosition.w);
+    projected[index] = ProjectedVertex(screenX, screenY, ndc.z);
+}
+                    `,
+                }),
+                entryPoint: 'main',
+            },
+        });
+    }
+
+    private createBoundsPipeline(device: GPUDeviceLike) {
+        return device.createComputePipeline({
+            layout: 'auto',
+            compute: {
+                module: device.createShaderModule({
+                    code: `
+struct ProjectedVertex {
+    screenX: f32,
+    screenY: f32,
+    depth: f32,
+}
+
+struct PartDescriptor {
+    indexOffset: u32,
+    indexCount: u32,
+    outputIndex: u32,
+    padding0: u32,
+}
+
+@group(0) @binding(0) var<storage, read> projected: array<ProjectedVertex>;
+@group(0) @binding(1) var<storage, read> vertexIndices: array<u32>;
+@group(0) @binding(2) var<storage, read> descriptors: array<PartDescriptor>;
+@group(0) @binding(3) var<storage, read_write> boundsOut: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
+    let partIndex = globalId.x;
+    let descriptor = descriptors[partIndex];
+    var minX = 1e20;
+    var minY = 1e20;
+    var maxX = -1e20;
+    var maxY = -1e20;
+    var nearestDepth = 1e20;
+
+    for (var index = 0u; index < descriptor.indexCount; index += 1u) {
+        let vertexIndex = vertexIndices[descriptor.indexOffset + index];
+        let vertex = projected[vertexIndex];
+        minX = min(minX, vertex.screenX);
+        minY = min(minY, vertex.screenY);
+        maxX = max(maxX, vertex.screenX);
+        maxY = max(maxY, vertex.screenY);
+        nearestDepth = min(nearestDepth, vertex.depth);
+    }
+
+    let outputOffset = descriptor.outputIndex * 2u;
+    boundsOut[outputOffset] = vec4<f32>(minX, minY, maxX, maxY);
+    boundsOut[outputOffset + 1u] = vec4<f32>(nearestDepth, 0.0, 0.0, 0.0);
 }
                     `,
                 }),
@@ -334,7 +429,14 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     private async runRequest(request: GpuRequest) {
         const totalStart = performance.now();
         const device = await this.getDevice();
-        if (!device || !this.queue || !this.computePipeline || !this.computeBindGroupLayout) {
+        if (
+            !device ||
+            !this.queue ||
+            !this.computePipeline ||
+            !this.boundsPipeline ||
+            !this.computeBindGroupLayout ||
+            !this.boundsBindGroupLayout
+        ) {
             this.resolveFrameWaiters(request.frameId, false);
             return;
         }
@@ -370,6 +472,33 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
 
         const timestampProfiler = this.createTimestampProfiler(device);
         const encodeStart = performance.now();
+        const frameBufferStart = performance.now();
+        const frameProjectionBuffers = new WeakMap<MeshLike, GpuMeshProjection>();
+        const frameDisposables: Array<{ destroy: () => void }> = [];
+        const frameProjectionBindGroups: Array<{ bindGroup: GPUBindGroupLike; vertexCount: number }> = [];
+        meshResources.forEach(({ mesh, resource }) => {
+            const projectedSize = resource.vertexCount * FLOATS_PER_PROJECTED_VERTEX * Float32Array.BYTES_PER_ELEMENT;
+            const frameProjectedBuffer = device.createBuffer({
+                size: projectedSize,
+                usage: GPUBufferUsageStorage,
+            });
+            const bindGroup = device.createBindGroup({
+                layout: this.computeBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: { buffer: resource.positionsBuffer } },
+                    { binding: 1, resource: { buffer: frameProjectedBuffer } },
+                    { binding: 2, resource: { buffer: resource.uniformsBuffer } },
+                ],
+            });
+            frameDisposables.push(frameProjectedBuffer);
+            frameProjectionBindGroups.push({ bindGroup, vertexCount: resource.vertexCount });
+            frameProjectionBuffers.set(mesh, {
+                projectedOutputBuffer: frameProjectedBuffer,
+                vertexCount: resource.vertexCount,
+            });
+        });
+        const frameBufferMs = performance.now() - frameBufferStart;
+
         const computePass = commandEncoder.beginComputePass(timestampProfiler
             ? {
                 timestampWrites: {
@@ -380,21 +509,44 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             }
             : undefined);
         computePass.setPipeline(this.computePipeline);
-        meshResources.forEach(({ resource }) => {
-            computePass.setBindGroup(0, resource.computeBindGroup);
-            computePass.dispatchWorkgroups(Math.ceil(resource.vertexCount / WORKGROUP_SIZE));
+        frameProjectionBindGroups.forEach(({ bindGroup, vertexCount }) => {
+            computePass.setBindGroup(0, bindGroup);
+            computePass.dispatchWorkgroups(Math.ceil(vertexCount / WORKGROUP_SIZE));
         });
         computePass.end();
 
-        meshResources.forEach(({ resource }) => {
+        const boundsBuildStart = performance.now();
+        const partBoundsResources = this.createPartBoundsResources(
+            device,
+            request.parts,
+            meshResources,
+            frameProjectionBuffers,
+        );
+        const boundsBuildMs = performance.now() - boundsBuildStart;
+        if (partBoundsResources) {
+            const boundsPass = commandEncoder.beginComputePass(timestampProfiler
+                ? {
+                    timestampWrites: {
+                        querySet: timestampProfiler.querySet,
+                        beginningOfPassWriteIndex: 2,
+                        endOfPassWriteIndex: 3,
+                    },
+                }
+                : undefined);
+            boundsPass.setPipeline(this.boundsPipeline);
+            partBoundsResources.bindGroups.forEach((bindGroup) => {
+                boundsPass.setBindGroup(0, bindGroup.bindGroup);
+                boundsPass.dispatchWorkgroups(bindGroup.partCount);
+            });
+            boundsPass.end();
             commandEncoder.copyBufferToBuffer(
-                resource.projectedOutputBuffer,
+                partBoundsResources.outputBuffer,
                 0,
-                resource.projectedReadbackBuffer,
+                partBoundsResources.readbackBuffer,
                 0,
-                resource.vertexCount * FLOATS_PER_PROJECTED_VERTEX * Float32Array.BYTES_PER_ELEMENT,
+                partBoundsResources.outputByteLength,
             );
-        });
+        }
         if (timestampProfiler) {
             commandEncoder.resolveQuerySet(
                 timestampProfiler.querySet,
@@ -416,24 +568,35 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         const submitReadbackStart = performance.now();
         this.queue.submit([commandEncoder.finish()]);
 
-        const cachesByMesh = new WeakMap<MeshLike, MeshProjectionCache>();
-        await Promise.all(
-            meshResources.map(async ({ mesh, resource }) => {
-                await resource.projectedReadbackBuffer.mapAsync(1);
-                const mapped = resource.projectedReadbackBuffer.getMappedRange();
-                const copied = new Float32Array(mapped.slice(0));
-                resource.projectedReadbackBuffer.unmap();
-                cachesByMesh.set(
-                    mesh,
-                    this.unpackProjectionCache(
-                        copied,
-                        resource.vertexCount,
-                        request.viewportWidth,
-                        request.viewportHeight,
-                    ),
-                );
-            }),
-        );
+        const boundsByPart = new Map<string, PartProjectionBounds>();
+        let boundsMapMs = 0;
+        let boundsParseMs = 0;
+        if (partBoundsResources) {
+            const boundsMapStart = performance.now();
+            await partBoundsResources.readbackBuffer.mapAsync(1);
+            boundsMapMs = performance.now() - boundsMapStart;
+            const boundsParseStart = performance.now();
+            const boundsData = new Float32Array(partBoundsResources.readbackBuffer.getMappedRange().slice(0));
+            partBoundsResources.readbackBuffer.unmap();
+            request.parts.forEach((part, partIndex) => {
+                const offset = partIndex * 8;
+                const minX = boundsData[offset];
+                const minY = boundsData[offset + 1];
+                const maxX = boundsData[offset + 2];
+                const maxY = boundsData[offset + 3];
+                const nearestDepth = boundsData[offset + 4];
+                if (
+                    Number.isFinite(minX) &&
+                    Number.isFinite(minY) &&
+                    Number.isFinite(maxX) &&
+                    Number.isFinite(maxY)
+                ) {
+                    boundsByPart.set(part.leafId, { minX, minY, maxX, maxY, nearestDepth });
+                }
+            });
+            partBoundsResources.disposables.forEach((resource) => resource.destroy());
+            boundsParseMs = performance.now() - boundsParseStart;
+        }
         const gpuPassMs = this.filterPerfValues(await this.readTimestampProfiler(timestampProfiler));
         const submitReadbackMs = performance.now() - submitReadbackStart;
 
@@ -442,12 +605,19 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             frameId: request.frameId,
             width: request.viewportWidth,
             height: request.viewportHeight,
-            getProjectionCache: (mesh) => cachesByMesh.get(mesh) ?? null,
+            viewProjectionMatrix: request.viewProjectionMatrix,
+            getProjectionCache: () => null,
+            getGpuProjection: (mesh) => frameProjectionBuffers.get(mesh) ?? null,
+            getPartBounds: (leafId) => boundsByPart.get(leafId) ?? null,
+            dispose: () => {
+                frameDisposables.forEach((resource) => resource.destroy());
+            },
         };
         this.completedFrames.set(request.frameId, result);
         [...this.completedFrames.keys()]
             .filter((frameId) => frameId < request.frameId - 3)
             .forEach((frameId) => {
+                this.completedFrames.get(frameId)?.dispose();
                 this.completedFrames.delete(frameId);
             });
 
@@ -457,10 +627,15 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         const perfValues = this.filterPerfValues({
                 'Step 1.1 CPU: collect skinned mesh vertices': request.snapshotMs,
                 'Step 1.2 CPU: write projection GPU inputs': prepareGpuMs,
-                'Step 1.3 CPU: encode projection dispatch': encodeMs,
-                'Step 1.4 CPU/GPU: submit and read projected vertices': submitReadbackMs,
-                'Step 1.5 GPU: project vertices': gpuPassMs['gpuProjectVertices'],
-                'Step 1.6 CPU: finalize projection frame': finalizeMs,
+                'Step 1.3 CPU: create per-frame projected buffers': frameBufferMs,
+                'Step 1.4 CPU: build part bounds input buffers': boundsBuildMs,
+                'Step 1.5 CPU: encode projection and bounds dispatch': encodeMs,
+                'Step 1.6 CPU/GPU: submit and wait for part bounds': submitReadbackMs,
+                'Step 1.7 CPU/GPU: map part bounds readback': boundsMapMs,
+                'Step 1.8 CPU: parse part bounds': boundsParseMs,
+                'Step 1.9 GPU: project vertices': gpuPassMs['gpuProjectVertices'],
+                'Step 1.10 GPU: reduce part bounds': gpuPassMs['gpuReducePartBounds'],
+                'Step 1.11 CPU: finalize projection frame': finalizeMs,
                 'Total: mesh projection': performance.now() - totalStart,
             });
         recordPerfSample({
@@ -484,8 +659,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
 
         existing?.positionsBuffer.destroy();
         existing?.uniformsBuffer.destroy();
-        existing?.projectedOutputBuffer.destroy();
-        existing?.projectedReadbackBuffer.destroy();
 
         const vertexCount = positionAttribute.count;
         const positions = toVec4FloatArray(positionAttribute, 1);
@@ -494,36 +667,109 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             size: FLOATS_PER_UNIFORMS * Float32Array.BYTES_PER_ELEMENT,
             usage: GPUBufferUsageUniform | GPUBufferUsageCopyDst,
         });
-        const projectedSize = vertexCount * FLOATS_PER_PROJECTED_VERTEX * Float32Array.BYTES_PER_ELEMENT;
-        const projectedOutputBuffer = device.createBuffer({
-            size: projectedSize,
-            usage: GPUBufferUsageStorage | GPUBufferUsageCopySrc,
-        });
-        const projectedReadbackBuffer = device.createBuffer({
-            size: projectedSize,
-            usage: GPUBufferUsageMapRead | GPUBufferUsageCopyDst,
-        });
-
-        const computeBindGroup = device.createBindGroup({
-            layout: this.computeBindGroupLayout,
-            entries: [
-                { binding: 0, resource: { buffer: positionsBuffer } },
-                { binding: 1, resource: { buffer: projectedOutputBuffer } },
-                { binding: 2, resource: { buffer: uniformsBuffer } },
-            ],
-        });
 
         const resource: MeshGpuResources = {
             version: currentVersion,
             vertexCount,
             positionsBuffer,
             uniformsBuffer,
-            projectedOutputBuffer,
-            projectedReadbackBuffer,
-            computeBindGroup,
         };
         this.resourcesByMesh.set(snapshot.mesh, resource);
         return resource;
+    }
+
+    private createPartBoundsResources(
+        device: GPUDeviceLike,
+        parts: ProjectionPartSource[],
+        meshResources: Array<{ mesh: MeshLike; resource: MeshGpuResources; snapshot: MeshSnapshot }>,
+        frameProjectionBuffers: WeakMap<MeshLike, GpuMeshProjection>,
+    ) {
+        if (parts.length === 0) {
+            return null;
+        }
+
+        const resourceByMesh = new WeakMap<MeshLike, MeshGpuResources>();
+        meshResources.forEach(({ mesh, resource }) => {
+            resourceByMesh.set(mesh, resource);
+        });
+
+        const outputByteLength = parts.length * 8 * Float32Array.BYTES_PER_ELEMENT;
+        const outputBuffer = device.createBuffer({
+            size: outputByteLength,
+            usage: GPUBufferUsageStorage | GPUBufferUsageCopySrc,
+        });
+        const readbackBuffer = device.createBuffer({
+            size: outputByteLength,
+            usage: GPUBufferUsageMapRead | GPUBufferUsageCopyDst,
+        });
+        const disposables: Array<{ destroy: () => void }> = [outputBuffer, readbackBuffer];
+        const groupedParts = new Map<MeshLike, Array<{ part: ProjectionPartSource; outputIndex: number }>>();
+        parts.forEach((part, outputIndex) => {
+            const group = groupedParts.get(part.mesh) ?? [];
+            group.push({ part, outputIndex });
+            groupedParts.set(part.mesh, group);
+        });
+
+        const bindGroups: Array<{ bindGroup: GPUBindGroupLike; partCount: number }> = [];
+        groupedParts.forEach((group, mesh) => {
+            const frameProjection = frameProjectionBuffers.get(mesh);
+            if (!frameProjection || group.length === 0) {
+                return;
+            }
+
+            const vertexIndices: number[] = [];
+            const descriptors = new Uint32Array(group.length * 4);
+            group.forEach(({ part, outputIndex }, partGroupIndex) => {
+                const uniqueVertexIndices = [...new Set(part.triangles.flatMap((triangle) => triangle.vertexIndices))];
+                descriptors[partGroupIndex * 4] = vertexIndices.length;
+                descriptors[partGroupIndex * 4 + 1] = uniqueVertexIndices.length;
+                descriptors[partGroupIndex * 4 + 2] = outputIndex;
+                descriptors[partGroupIndex * 4 + 3] = 0;
+                vertexIndices.push(...uniqueVertexIndices);
+            });
+
+            if (vertexIndices.length === 0) {
+                return;
+            }
+
+            const vertexIndexBuffer = this.createBuffer(
+                device,
+                new Uint32Array(vertexIndices),
+                GPUBufferUsageStorage | GPUBufferUsageCopyDst,
+            );
+            const descriptorBuffer = this.createBuffer(
+                device,
+                descriptors,
+                GPUBufferUsageStorage | GPUBufferUsageCopyDst,
+            );
+            disposables.push(vertexIndexBuffer, descriptorBuffer);
+
+            bindGroups.push({
+                partCount: group.length,
+                bindGroup: device.createBindGroup({
+                    layout: this.boundsBindGroupLayout,
+                    entries: [
+                        { binding: 0, resource: { buffer: frameProjection.projectedOutputBuffer } },
+                        { binding: 1, resource: { buffer: vertexIndexBuffer } },
+                        { binding: 2, resource: { buffer: descriptorBuffer } },
+                        { binding: 3, resource: { buffer: outputBuffer } },
+                    ],
+                }),
+            });
+        });
+
+        if (bindGroups.length === 0) {
+            disposables.forEach((resource) => resource.destroy());
+            return null;
+        }
+
+        return {
+            bindGroups,
+            outputBuffer,
+            readbackBuffer,
+            outputByteLength,
+            disposables,
+        };
     }
 
     private createBuffer(device: GPUDeviceLike, data: Float32Array | Uint32Array, usage: number) {
@@ -590,13 +836,17 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             await timestampProfiler.readbackBuffer.mapAsync(1);
             const timestamps = new BigUint64Array(timestampProfiler.readbackBuffer.getMappedRange().slice(0));
             timestampProfiler.readbackBuffer.unmap();
-            const begin = timestamps[0];
-            const end = timestamps[1];
-            if (end <= begin) {
-                return {};
-            }
+            const elapsedMs = (beginIndex: number, endIndex: number) => {
+                const begin = timestamps[beginIndex];
+                const end = timestamps[endIndex];
+                if (end <= begin) {
+                    return undefined;
+                }
+                return Number(end - begin) / 1_000_000;
+            };
             return {
-                gpuProjectVertices: Number(end - begin) / 1_000_000,
+                gpuProjectVertices: elapsedMs(0, 1),
+                gpuReducePartBounds: elapsedMs(2, 3),
             };
         } catch {
             return {};
@@ -620,6 +870,18 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         }
         waiters.forEach((resolve) => resolve(ready));
         this.waitersByFrame.delete(frameId);
+    }
+
+    private markFrameDropped(frameId: number) {
+        this.droppedFrames.add(frameId);
+        this.resolveFrameWaiters(frameId, false);
+
+        if (this.droppedFrames.size > 120) {
+            const sortedFrameIds = [...this.droppedFrames].sort((a, b) => a - b);
+            sortedFrameIds.slice(0, this.droppedFrames.size - 120).forEach((oldFrameId) => {
+                this.droppedFrames.delete(oldFrameId);
+            });
+        }
     }
 
     private unpackProjectionCache(

@@ -3,6 +3,7 @@ import type { OrientedBounds2D } from '../orientedBounds';
 
 export type ProjectionOverlaySettings = {
     enabled: boolean;
+    meshProjectionMode: 'cpu' | 'gpu';
     simplifyEpsilon: number;
     strokeWidth: number;
     showContours: boolean;
