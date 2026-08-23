@@ -66,6 +66,7 @@ const getShapeBounds = (
     shape: ProjectedPartShape,
     viewportWidth: number,
     viewportHeight: number,
+    settings: ProjectionOverlaySettings,
 ): ShapeBounds | null => {
     let minX = Number.POSITIVE_INFINITY;
     let minY = Number.POSITIVE_INFINITY;
@@ -85,7 +86,7 @@ const getShapeBounds = (
         return null;
     }
 
-    const padding = 2;
+    const padding = Math.max(2, Math.ceil(settings.strokeWidth + 2));
     const offsetX = Math.max(0, Math.floor(minX) - padding);
     const offsetY = Math.max(0, Math.floor(minY) - padding);
     const endX = Math.min(viewportWidth, Math.ceil(maxX) + padding);
@@ -130,7 +131,7 @@ const buildPreparedShape = (
     viewportHeight: number,
     settings: ProjectionOverlaySettings,
 ): PreparedShape | null => {
-    const bounds = getShapeBounds(shape, viewportWidth, viewportHeight);
+    const bounds = getShapeBounds(shape, viewportWidth, viewportHeight, settings);
     if (!bounds) {
         return null;
     }
@@ -388,6 +389,27 @@ fn readLoopPoint(index: u32) -> vec2<f32> {
     return loopPoints[index];
 }
 
+fn screenToAtlasCoord(screenPosition: vec2<f32>) -> vec2<i32> {
+    let atlasLocalX = clampPixel(
+        i32(floor(screenPosition.x - uniforms.rasterBounds.x)),
+        0,
+        i32(uniforms.rasterBounds.z) - 1,
+    );
+    let atlasLocalY = clampPixel(
+        i32(floor(screenPosition.y - uniforms.rasterBounds.y)),
+        0,
+        i32(uniforms.rasterBounds.w) - 1,
+    );
+    return vec2<i32>(
+        i32(uniforms.atlasRegion.x) + atlasLocalX,
+        i32(uniforms.atlasRegion.y) + atlasLocalY,
+    );
+}
+
+fn sampleDepthAtScreen(screenPosition: vec2<f32>) -> f32 {
+    return textureLoad(depthAtlasTexture, screenToAtlasCoord(screenPosition), 0).r;
+}
+
 fn isInsideShape(screenPosition: vec2<f32>) -> bool {
     var windingParity = 0u;
     let loopCount = arrayLength(&loopRanges);
@@ -482,21 +504,7 @@ fn sampleDepthNdc(screenPosition: vec2<f32>) -> f32 {
         }
     }
 
-    let atlasLocalX = clampPixel(
-        i32(floor(sampleScreen.x - uniforms.rasterBounds.x)),
-        0,
-        i32(uniforms.rasterBounds.z) - 1,
-    );
-    let atlasLocalY = clampPixel(
-        i32(floor(sampleScreen.y - uniforms.rasterBounds.y)),
-        0,
-        i32(uniforms.rasterBounds.w) - 1,
-    );
-    let atlasCoords = vec2<i32>(
-        i32(uniforms.atlasRegion.x) + atlasLocalX,
-        i32(uniforms.atlasRegion.y) + atlasLocalY,
-    );
-    let depth = textureLoad(depthAtlasTexture, atlasCoords, 0).r;
+    let depth = sampleDepthAtScreen(sampleScreen);
     if (depth < 1e19) {
         return depth;
     }
@@ -519,21 +527,23 @@ fn sampleDepthNdc(screenPosition: vec2<f32>) -> f32 {
         center +
         axisX * boundaryLocal.x +
         axisY * boundaryLocal.y;
-    let boundaryLocalX = clampPixel(
-        i32(floor(boundaryScreen.x - uniforms.rasterBounds.x)),
-        0,
-        i32(uniforms.rasterBounds.z) - 1,
-    );
-    let boundaryLocalY = clampPixel(
-        i32(floor(boundaryScreen.y - uniforms.rasterBounds.y)),
-        0,
-        i32(uniforms.rasterBounds.w) - 1,
-    );
-    let boundaryAtlasCoords = vec2<i32>(
-        i32(uniforms.atlasRegion.x) + boundaryLocalX,
-        i32(uniforms.atlasRegion.y) + boundaryLocalY,
-    );
-    return textureLoad(depthAtlasTexture, boundaryAtlasCoords, 0).r;
+    let searchDirection = center - boundaryScreen;
+    let searchLength = length(searchDirection);
+    if (searchLength <= 0.5) {
+        return sampleDepthAtScreen(center);
+    }
+
+    let stepCount = max(1, i32(ceil(searchLength)));
+    for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
+        let t = f32(stepIndex) / f32(stepCount);
+        let queryPoint = boundaryScreen + searchDirection * t;
+        let queryDepth = sampleDepthAtScreen(queryPoint);
+        if (queryDepth < 1e19) {
+            return queryDepth;
+        }
+    }
+
+    return 1.0;
 }
 
 @vertex
