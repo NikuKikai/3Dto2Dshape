@@ -60,6 +60,9 @@ export const buildProjectedPartShapeFromRasterData = (
             );
         })
         .filter((loop) => loop.length >= 3 && Math.abs(polygonArea(loop)) > 6);
+    const simplifyLoopsMs = performance.now() - simplifyLoopsStart;
+
+    const motionDragStart = performance.now();
     const loops = applyMotionDragToLoops(
         simplifiedLoops,
         rasterData.motion,
@@ -70,7 +73,7 @@ export const buildProjectedPartShapeFromRasterData = (
         rasterData.offsetY,
         settings,
     );
-    const simplifyLoopsMs = performance.now() - simplifyLoopsStart;
+    const motionDragMs = performance.now() - motionDragStart;
 
     if (loops.length === 0) {
         return {
@@ -79,6 +82,7 @@ export const buildProjectedPartShapeFromRasterData = (
                 buildSharedChains: buildSharedChainsMs,
                 extractLoops: extractLoopsMs,
                 simplifyLoops: simplifyLoopsMs,
+                motionDrag: motionDragMs,
                 finalizeShape: 0,
             },
         };
@@ -112,6 +116,7 @@ export const buildProjectedPartShapeFromRasterData = (
             buildSharedChains: buildSharedChainsMs,
             extractLoops: extractLoopsMs,
             simplifyLoops: simplifyLoopsMs,
+            motionDrag: motionDragMs,
             finalizeShape: finalizeShapeMs,
         },
     };

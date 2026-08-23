@@ -66,6 +66,7 @@ export const shapeProjectedParts = async (
     let buildSharedChainsMs = 0;
     let extractLoopsMs = 0;
     let simplifyLoopsMs = 0;
+    let motionDragMs = 0;
     let finalizeShapeMs = 0;
     const buildStart = performance.now();
     const shapes = preparedParts
@@ -84,6 +85,7 @@ export const shapeProjectedParts = async (
             buildSharedChainsMs += result.timings.buildSharedChains;
             extractLoopsMs += result.timings.extractLoops;
             simplifyLoopsMs += result.timings.simplifyLoops;
+            motionDragMs += result.timings.motionDrag;
             finalizeShapeMs += result.timings.finalizeShape;
             return result.shape;
         })
@@ -98,7 +100,8 @@ export const shapeProjectedParts = async (
             'Step 5.2 CPU: prepare shared-chain constraints': buildSharedChainsMs,
             'Step 5.3 CPU: extract contour loops': extractLoopsMs,
             'Step 5.4 CPU: simplify constrained loops': simplifyLoopsMs,
-            'Step 5.5 CPU: assemble renderable part shapes': finalizeShapeMs,
+            'Step 5.5 CPU: apply motion drag': motionDragMs,
+            'Step 5.6 CPU: assemble renderable part shapes': finalizeShapeMs,
             'Total: part shaping': buildTotalMs + prepareMs,
         },
     });

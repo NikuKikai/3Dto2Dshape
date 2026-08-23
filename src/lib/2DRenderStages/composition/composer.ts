@@ -259,11 +259,11 @@ export class GpuOverlayComposer {
         recordPerfSample({
             label: 'gpu-composer',
             values: {
-                prepareShapes: prepareMs,
-                createResources: resourceMs,
-                encode: encodeMs,
-                submit: submitMs,
-                total: performance.now() - totalStart,
+                'Step 7.1 CPU: prepare depth-aware shape bounds': prepareMs,
+                'Step 7.2 CPU: create composition resources': resourceMs,
+                'Step 7.3 CPU: encode depth-aware composition pass': encodeMs,
+                'Step 7.4 CPU/GPU: submit composition pass': submitMs,
+                'Total: composition': performance.now() - totalStart,
             },
         });
 

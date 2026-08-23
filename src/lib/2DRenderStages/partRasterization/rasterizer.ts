@@ -552,11 +552,11 @@ class GpuPartRasterizer {
                 'Step 3.4 CPU: create raw-depth vertex buffers': rawDepthVertexBufferCreateMs,
                 'Step 3.5 CPU: create depth completion buffers': completionBufferCreateMs,
                 'Step 3.6 CPU: create depth completion bind groups': completionBindGroupCreateMs,
-                'Step 3.7 CPU: encode raster and completion passes': encodeMs,
-                'Step 3.8 CPU/GPU: submit and read coverage plus shared-chain atlas': submitReadbackMs,
+                'Step 3.7 CPU: encode raster, depth, and motion passes': encodeMs,
+                'Step 3.8 CPU/GPU: submit and read coverage, shared-chain, and motion atlases': submitReadbackMs,
                 'Meta: timestamp query supported': timestampProfiler ? 1 : 0,
                 ...gpuPassMs,
-                'Step 3.11 CPU: extract part masks': extractMs,
+                'Step 3.13 CPU: extract part masks and motion fields': extractMs,
                 'Total: part rasterization': performance.now() - totalStart,
             },
         });
@@ -1297,8 +1297,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
 
             return {
                 'Step 3.9 GPU: render coverage count atlas': elapsedMs(0, 1),
-                'Step 3.10 GPU: render raw depth atlas': elapsedMs(2, 3),
-                'Step 3.11 GPU: complete part depth atlas': elapsedMs(4, 5),
+                'Step 3.10 GPU: render raw depth and motion atlases': elapsedMs(2, 3),
+                'Step 3.11 GPU: complete part depth and motion atlases': elapsedMs(4, 5),
                 'Step 3.12 GPU: render shared-chain mask atlas': elapsedMs(6, 7),
             };
         } catch {

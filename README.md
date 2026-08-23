@@ -3,98 +3,101 @@
 ```mermaid
 flowchart TD
     A["CPU: Frame Scheduling"]
-    G["CPU: Atlas Request Packing"]
-    P["GPU: Composition"]
-    Q["Right Canvas"]
-    U("part atlas regions and raster uniforms")
-    AC("filtered ProjectedPartShape[]")
+    A -->|"scene, camera, root, parts, maskState, settings, frameId"| B
 
     subgraph MESH["Mesh Projection"]
-        B{"Mesh Projection Mode"}
-        C["CPU: Mesh Projection"]
-        D["GPU: Mesh Projection"]
-        E["CPU: Part Bounds Reduction"]
-        F["GPU: Part Bounds Reduction"]
+        B{"Device"}
+        B -->|"cpu"| C
+        B -->|"gpu"| D
+
+        subgraph MESH_CPU["CPU"]
+            C["Mesh Projection"]
+            F["Part Bounds"]
+            F2(" ")
+            C --> F2
+            C -->|"vertex screenX/Y, depth"| F
+        end
+        subgraph MESH_GPU["GPU"]
+            D["Mesh Projection"]
+            E["Part Bounds"]
+            E2(" ")
+            D --> E2
+            D -->|"projected\n vertex buffers"| E
+        end
+
+        E2 --> S
+        F2 --> S
+        E --> T
+        F --> T
+
+        S("projected\n vertex buffers")
         AE["GPU: Velocity Compute"]
-        R("screenX / screenY / depth per mesh vertex")
-        S("projected vertex buffers")
-        AF("velocity vertex buffers")
-        T("per-part screen bounds and nearestDepth")
+        T("per-part bounds,\n nearestDepth")
+        T2(" ")
+        S --> AE
+        T --> T2
     end
+
+    AE -->|"velocity vertex buffers"| AG
+    S --> AD
+    T2 --> G
 
     subgraph RASTER["GPU: Part Rasterization"]
+        G["CPU: Atlas Packing"]
+        G -->|"part atlas regions"| AD
+
         AD(" ")
-        H["Coverage Count Raster"]
-        I["Shared-Chain Mask Raster"]
-        J["Raw Depth Raster"]
-        AG["Motion Raster"]
-        K["Depth Completion"]
-        AH["Motion Completion"]
-        V("coverage count atlas")
-        W("shared-chain constraint mask atlas")
-        X("raw per-part depth atlas")
-        AI("raw per-part motion atlas")
-        Y("completed per-part depth atlas")
-        AJ("completed per-part motion atlas")
+        AD --> J
         AD --> H
         AD --> I
-        AD --> J
         AD --> AG
-        H --> V
-        I --> W
-        J --> X
-        AG --> AI
-        X --> K
-        AI --> AH
-        K --> Y
-        AH --> AJ
+        J["Depth Raster"]
+        H["Coverage Count\n Raster"]
+        I["Shared-Chain\n Mask Raster"]
+        AG["Motion Raster"]
+        J -->|"raw per-part depth atlas"| K
+        AG -->|"raw per-part motion atlas"| AH
+        H -->|"coverage count atlas"| H2
+
+        K["Depth Completion"]
+        AH["Motion Completion"]
+        H2(" ")
     end
 
-    subgraph PART["Part Shaping"]
-        L["CPU: Contour Extraction"]
-        M["CPU: Constraint-Aware Simplification"]
-        AK["CPU: Motion Drag"]
-        N["CPU: Shape Assembly"]
-        O["CPU: Part Filtering"]
-        Z("contour loops")
-        AA("simplified constrained loops")
-        AB("ProjectedPartShape[]")
+    I -->|"shared-chain mask atlas"| M
+    H2 --> L
+    K -->|"per-part depth atlas"| AL
+    AH -->|"per-part motion atlas"| AK
+
+    subgraph PART["CPU: Part Shaping"]
+        L["Contour Extraction"]
+        L -->|"contour loops"| M
+        M["Constraint-Aware Simplify"]
+        M -->|"simplified constrained loops"| AK
+        AK["Motion Drag"]
+        AK --> N
+        N["Shape Assembly"]
+        N -->|"ProjectedPartShape[]"| O
+        O["Part Filtering"]
     end
 
-    A -->|"scene, camera, root, parts, maskState, settings, frameId"| B
-    B -->|"meshProjectionMode = cpu"| C
-    B -->|"meshProjectionMode = gpu"| D
-    C --> R
-    C --> S
-    D --> S
-    S --> AE
-    AE --> AF
-    R --> E
-    S --> F
-    E --> T
-    F --> T
-    T --> G
-    G --> U
-    S --> AD
-    AF --> AD
-    U --> AD
-    V --> L
-    W --> M
-    Y --> P
-    AJ --> AK
-    L --> Z
-    Z --> M
-    M --> AA
-    AA --> AK
-    AK --> N
-    N --> AB
-    AB --> O
-    O --> AC
-    AC --> P
+    O --> IC
+
+    subgraph COMPOSE["GPU: Composition"]
+        IC(" ")
+        AL["Depth Fallback Search"]
+        IC -->|"ProjectedPartShape[]"| P
+        AL -->|"depth samples"| P
+        P["Fill And Contour Composition"]
+    end
     P -->|"final 2D render"| Q
+    Q["HTMLCanvas"]
+
 
     classDef data fill:#888,stroke:transparent,color:#222,padding:0px;
-    class R,S,T,U,V,W,X,Y,Z,AA,AB,AC,AD,AF,AI,AJ data;
+    classDef invisible fill:transparent,stroke:transparent,color:transparent,padding:0px,stroke-width:0px;
+    class R,S,T,U,V,W,X,Y,Z,AA,AB,AC,AF,AI,AJ,AM,V2,V3,AD data;
+    class F2,E2,T2,H2,IC invisible;
 ```
 
 | Processing | Main files |
@@ -118,5 +121,6 @@ flowchart TD
 | `CPU: Motion Drag` | [2DRenderStages/partShaping/motionDrag.ts](src/lib/2DRenderStages/partShaping/motionDrag.ts) |
 | `CPU: Shape Assembly` | [2DRenderStages/partShaping/partAssembler.ts](src/lib/2DRenderStages/partShaping/partAssembler.ts) |
 | `CPU: Part Filtering` | [2DRenderStages/partFiltering/](src/lib/2DRenderStages/partFiltering/) |
-| `GPU: Composition` | [2DRenderStages/composition/](src/lib/2DRenderStages/composition/) |
+| `GPU: Depth Fallback Search` | [2DRenderStages/composition/](src/lib/2DRenderStages/composition/) |
+| `GPU: Fill And Contour Composition` | [2DRenderStages/composition/](src/lib/2DRenderStages/composition/) |
 | `Shared Data And Helpers` | [2DRenderShared/](src/lib/2DRenderShared/) |

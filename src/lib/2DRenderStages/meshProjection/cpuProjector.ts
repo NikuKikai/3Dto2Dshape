@@ -302,7 +302,7 @@ class CpuMeshProjectionPipeline {
                 values: {
                     'Step 1.1 CPU/GPU: get WebGPU device': deviceMs,
                     'Step 1.2 CPU: project skinned mesh vertices': projectMs,
-                    'Step 1.3 CPU: build screen velocity': velocityBuildMs,
+                    'Step 1.3 CPU/GPU: compute screen velocity': velocityBuildMs,
                     'Step 1.4 CPU: reduce part bounds': boundsMs,
                     'Step 1.5 CPU: finalize projection frame': finalizeMs,
                     'Total: mesh projection': performance.now() - totalStart,
