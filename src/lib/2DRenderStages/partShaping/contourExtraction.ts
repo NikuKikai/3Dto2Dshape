@@ -1,6 +1,7 @@
 import type { Point2D } from '../../2DRenderShared/types';
+import { extractLoopsFromMaskWasm, preloadContourExtractionWasm } from './wasmContourExtraction';
 
-export const extractLoopsFromMask = (
+const extractLoopsFromMaskTs = (
     occupied: Uint8Array,
     width: number,
     height: number,
@@ -94,4 +95,16 @@ export const extractLoopsFromMask = (
     });
 
     return loops;
+};
+
+export const extractLoopsFromMask = (
+    occupied: Uint8Array,
+    width: number,
+    height: number,
+    offsetX: number,
+    offsetY: number,
+) => {
+    preloadContourExtractionWasm();
+    return extractLoopsFromMaskWasm(occupied, width, height, offsetX, offsetY) ??
+        extractLoopsFromMaskTs(occupied, width, height, offsetX, offsetY);
 };
