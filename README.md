@@ -55,8 +55,8 @@ flowchart TD
         H["Coverage Count\n Raster"]
         I["Shared-Chain\n Mask Raster"]
         AG["Motion Raster"]
-        J -->|"raw per-part depth atlas"| K
-        AG -->|"raw per-part motion atlas"| AH
+        J -->|"raw per-part\n depth atlas"| K
+        AG -->|"raw per-part\n motion atlas"| AH
         H -->|"coverage count atlas"| H2
 
         K["Depth Completion"]
@@ -64,10 +64,10 @@ flowchart TD
         H2(" ")
     end
 
-    I -->|"shared-chain mask atlas"| M
+    I -->|"shared-chain\n mask atlas"| M
     H2 --> L
-    K -->|"per-part depth atlas"| AL
-    AH -->|"per-part motion atlas"| AK
+    K -->|"per-part\n depth atlas"| AL
+    AH -->|"per-part\n motion atlas"| AK
 
     subgraph PART["CPU: Part Shaping"]
         L["Contour Extraction"]
@@ -85,7 +85,7 @@ flowchart TD
 
     subgraph COMPOSE["GPU: Composition"]
         IC(" ")
-        AL["Depth Fallback Search"]
+        AL["Fallback\n Depth Search"]
         IC -->|"ProjectedPartShape[]"| P
         AL -->|"depth samples"| P
         P["Fill And Contour Composition"]
