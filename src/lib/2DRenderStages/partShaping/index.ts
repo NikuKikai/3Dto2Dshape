@@ -35,7 +35,7 @@ export const shapeProjectedParts = async (
         .map((part) => {
             const gpuProjection = frame.getGpuProjection(part.mesh);
             const partBounds = frame.getPartBounds(part.leafId);
-            if (!gpuProjection || !partBounds) {
+            if (!gpuProjection || !gpuProjection.velocityOutputBuffer || !partBounds) {
                 return null;
             }
 

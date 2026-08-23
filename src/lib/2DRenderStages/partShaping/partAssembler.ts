@@ -8,6 +8,7 @@ import type {
 } from '../../2DRenderShared/types';
 import { collectContourAnchorIndices, simplifyLoopByAnchorIndices } from './contourSimplification';
 import { extractLoopsFromMask } from './contourExtraction';
+import { applyMotionDragToLoops } from './motionDrag';
 
 export const buildProjectedPartShapeFromRasterData = (
     part: ProjectionPartSource,
@@ -35,7 +36,7 @@ export const buildProjectedPartShapeFromRasterData = (
     const extractLoopsMs = performance.now() - extractLoopsStart;
 
     const simplifyLoopsStart = performance.now();
-    const loops = extractedLoops
+    const simplifiedLoops = extractedLoops
         .map((loop) => {
             const anchorIndices = collectContourAnchorIndices(
                 loop,
@@ -59,6 +60,16 @@ export const buildProjectedPartShapeFromRasterData = (
             );
         })
         .filter((loop) => loop.length >= 3 && Math.abs(polygonArea(loop)) > 6);
+    const loops = applyMotionDragToLoops(
+        simplifiedLoops,
+        rasterData.motion,
+        projectedSharedChains.mask,
+        rasterData.width,
+        rasterData.height,
+        rasterData.offsetX,
+        rasterData.offsetY,
+        settings,
+    );
     const simplifyLoopsMs = performance.now() - simplifyLoopsStart;
 
     if (loops.length === 0) {

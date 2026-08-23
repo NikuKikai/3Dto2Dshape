@@ -286,6 +286,9 @@ function App() {
         showContours: true,
         opacity: 1,
         minTriangleCount: 40,
+        motionDragStrength: 0.7,
+        motionDragDotThreshold: 0.2,
+        motionDragMaxPixels: 24,
     });
     const visibleLeafIdsRef = useRef<Set<string> | null>(null);
     const selectedAnimationRef = useRef<string>(VMD_ANIMATION_OPTIONS[0].value);
@@ -390,6 +393,11 @@ function App() {
         controls.minDistance = 8;
         controls.maxDistance = 60;
         controls.enablePan = false;
+        let cameraChangedSinceLastProjection = true;
+        const onCameraChange = () => {
+            cameraChangedSinceLastProjection = true;
+        };
+        controls.addEventListener('change', onCameraChange);
 
         const loader = new MMDLoader();
         const mmdHelper = new MMDAnimationHelper({
@@ -858,7 +866,9 @@ function App() {
             const currentStride = Math.max(1, Math.floor(frameStrideRef.current));
             const projectionTick = Math.floor((projectionFrameId - 1) / currentStride);
             const shouldSubmitProjection =
-                projectionTick !== submittedProjectionTick || forceProjectionRefreshRef.current;
+                forceProjectionRefreshRef.current ||
+                cameraChangedSinceLastProjection ||
+                (!playbackPausedRef.current && projectionTick !== submittedProjectionTick);
 
             if (shouldSubmitProjection && projectionMaskStateRef.current) {
                 const projectionSettings = projectionSettingsRef.current;
@@ -872,6 +882,7 @@ function App() {
 
                 submittedProjectionTick = projectionTick;
                 forceProjectionRefreshRef.current = false;
+                cameraChangedSinceLastProjection = false;
                 meshProjector.requestFrame(
                     projectionPartsRef.current,
                     camera,
@@ -911,6 +922,7 @@ function App() {
             leafMaterialMapRef.current.clear();
             projectionPartsRef.current = [];
             projectionMaskStateRef.current = null;
+            controls.removeEventListener('change', onCameraChange);
             window.removeEventListener('resize', onResize);
             renderer.domElement.removeEventListener('pointerdown', onPointerDown);
             renderer.domElement.removeEventListener('pointerup', onPointerUp);

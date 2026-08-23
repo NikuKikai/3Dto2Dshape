@@ -9,6 +9,9 @@ export type ProjectionOverlaySettings = {
     showContours: boolean;
     opacity: number;
     minTriangleCount: number;
+    motionDragStrength: number;
+    motionDragDotThreshold: number;
+    motionDragMaxPixels: number;
 };
 
 export type ProjectedPartShape = {

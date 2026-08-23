@@ -293,6 +293,54 @@ function PartPanel({
             }
           />
         </label>
+        <label className="projection-slider">
+          <span>Trail Strength {projectionSettings.motionDragStrength.toFixed(2)}</span>
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.05"
+            value={projectionSettings.motionDragStrength}
+            onChange={(event) =>
+              onProjectionSettingsChange({
+                ...projectionSettings,
+                motionDragStrength: Number(event.currentTarget.value),
+              })
+            }
+          />
+        </label>
+        <label className="projection-slider">
+          <span>Outer Side Bias {projectionSettings.motionDragDotThreshold.toFixed(2)}</span>
+          <input
+            type="range"
+            min="-1"
+            max="1"
+            step="0.05"
+            value={projectionSettings.motionDragDotThreshold}
+            onChange={(event) =>
+              onProjectionSettingsChange({
+                ...projectionSettings,
+                motionDragDotThreshold: Number(event.currentTarget.value),
+              })
+            }
+          />
+        </label>
+        <label className="projection-slider">
+          <span>Trail Limit {projectionSettings.motionDragMaxPixels}</span>
+          <input
+            type="range"
+            min="0"
+            max="80"
+            step="1"
+            value={projectionSettings.motionDragMaxPixels}
+            onChange={(event) =>
+              onProjectionSettingsChange({
+                ...projectionSettings,
+                motionDragMaxPixels: Number(event.currentTarget.value),
+              })
+            }
+          />
+        </label>
       </div>
       <button
         type="button"

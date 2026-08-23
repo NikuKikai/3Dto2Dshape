@@ -46,6 +46,8 @@ type MeshGpuResources = {
 
 export type GpuMeshProjection = {
     projectedOutputBuffer: GPUBufferLike;
+    velocityOutputBuffer: GPUBufferLike | null;
+    hasVelocity: boolean;
     vertexCount: number;
 };
 
@@ -494,6 +496,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             frameProjectionBindGroups.push({ bindGroup, vertexCount: resource.vertexCount });
             frameProjectionBuffers.set(mesh, {
                 projectedOutputBuffer: frameProjectedBuffer,
+                velocityOutputBuffer: null,
+                hasVelocity: false,
                 vertexCount: resource.vertexCount,
             });
         });
