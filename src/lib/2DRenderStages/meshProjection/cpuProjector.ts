@@ -3,15 +3,13 @@ import type { MeshProjectionCache } from '../../2DRenderShared/types';
 import type { ProjectionPartSource } from '../../modelParts';
 import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
-import type { GpuMeshProjection, PartProjectionBounds, ProjectionFrameResult } from './projector';
+import type { GpuMeshProjection, PartProjectionBounds, ProjectionFrameResult } from './gpuProjector';
 
 type MeshLike = THREE.Mesh | THREE.SkinnedMesh;
 type GPUBufferLike = any;
-type GPUComputePipelineLike = any;
 type GPUDeviceLike = any;
 
 const FLOATS_PER_PROJECTED_VERTEX = 3;
-const WORKGROUP_SIZE = 64;
 const GPUBufferUsageCopySrc = 0x0004;
 const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageStorage = 0x0080;
@@ -128,9 +126,6 @@ class CpuMeshProjectionPipeline {
     private completedFrames = new Map<number, ProjectionFrameResult>();
     private waitersByFrame = new Map<number, Array<(ready: boolean) => void>>();
     private droppedFrames = new Set<number>();
-    private previousProjectedByMesh = new WeakMap<MeshLike, { vertexCount: number; buffer: GPUBufferLike }>();
-    private velocityPipeline: GPUComputePipelineLike | null = null;
-    private velocityBindGroupLayout: any = null;
     private inFlight = false;
 
     isSupported() {
@@ -205,8 +200,6 @@ class CpuMeshProjectionPipeline {
             const cacheByMesh = new WeakMap<MeshLike, MeshProjectionCache>();
             const projectionByMesh = new WeakMap<MeshLike, GpuMeshProjection>();
             const disposables: Array<{ destroy: () => void }> = [];
-            const commandEncoder = device.createCommandEncoder();
-            let velocityBuildMs = 0;
 
             meshes.forEach((mesh) => {
                 const projected = projectMeshVertices(mesh, viewProjectionMatrix, viewportWidth, viewportHeight);
@@ -217,48 +210,15 @@ class CpuMeshProjectionPipeline {
                     usage: GPUBufferUsageStorage | GPUBufferUsageCopySrc | GPUBufferUsageCopyDst,
                 });
                 device.queue.writeBuffer(buffer, 0, projected.packed);
-                const velocityBuffer = device.createBuffer({
-                    size: projected.vertexCount * 2 * Float32Array.BYTES_PER_ELEMENT,
-                    usage: GPUBufferUsageStorage | GPUBufferUsageCopyDst,
-                });
-                const velocityStart = performance.now();
-                const previous = this.ensurePreviousProjectedBuffer(
-                    device,
-                    mesh,
-                    projected.vertexCount,
-                    projected.packed.byteLength,
-                );
-                const hasVelocity = previous.hadPrevious;
-                if (hasVelocity) {
-                    this.encodeVelocityCompute(
-                        device,
-                        commandEncoder,
-                        buffer,
-                        previous.buffer,
-                        velocityBuffer,
-                        projected.vertexCount,
-                    );
-                } else {
-                    device.queue.writeBuffer(velocityBuffer, 0, new Float32Array(projected.vertexCount * 2));
-                }
-                commandEncoder.copyBufferToBuffer(
-                    buffer,
-                    0,
-                    previous.buffer,
-                    0,
-                    projected.packed.byteLength,
-                );
-                velocityBuildMs += performance.now() - velocityStart;
                 projectionByMesh.set(mesh, {
                     projectedOutputBuffer: buffer,
-                    velocityOutputBuffer: velocityBuffer,
-                    hasVelocity,
+                    velocityOutputBuffer: null,
+                    hasVelocity: false,
                     vertexCount: projected.vertexCount,
                 });
-                disposables.push(buffer, velocityBuffer);
+                disposables.push(buffer);
             });
             const projectMs = performance.now() - projectStart;
-            device.queue.submit([commandEncoder.finish()]);
 
             const boundsStart = performance.now();
             const boundsByPart = new Map<string, PartProjectionBounds>();
@@ -302,9 +262,8 @@ class CpuMeshProjectionPipeline {
                 values: {
                     'Step 1.1 CPU/GPU: get WebGPU device': deviceMs,
                     'Step 1.2 CPU: project skinned mesh vertices': projectMs,
-                    'Step 1.3 CPU/GPU: compute screen velocity': velocityBuildMs,
-                    'Step 1.4 CPU: reduce part bounds': boundsMs,
-                    'Step 1.5 CPU: finalize projection frame': finalizeMs,
+                    'Step 1.3 CPU: reduce part bounds': boundsMs,
+                    'Step 1.4 CPU: finalize projection frame': finalizeMs,
                     'Total: mesh projection': performance.now() - totalStart,
                 },
             });
@@ -319,91 +278,6 @@ class CpuMeshProjectionPipeline {
     private async getDevice() {
         this.devicePromise ??= getSharedWebGpuContext().getDevice();
         return this.devicePromise;
-    }
-
-    private ensurePreviousProjectedBuffer(
-        device: GPUDeviceLike,
-        mesh: MeshLike,
-        vertexCount: number,
-        byteLength: number,
-    ) {
-        const existing = this.previousProjectedByMesh.get(mesh);
-        if (existing && existing.vertexCount === vertexCount) {
-            return { buffer: existing.buffer, hadPrevious: true };
-        }
-
-        existing?.buffer.destroy();
-        const buffer = device.createBuffer({
-            size: byteLength,
-            usage: GPUBufferUsageStorage | GPUBufferUsageCopyDst,
-        });
-        this.previousProjectedByMesh.set(mesh, { vertexCount, buffer });
-        return { buffer, hadPrevious: false };
-    }
-
-    private encodeVelocityCompute(
-        device: GPUDeviceLike,
-        commandEncoder: any,
-        currentBuffer: GPUBufferLike,
-        previousBuffer: GPUBufferLike,
-        velocityBuffer: GPUBufferLike,
-        vertexCount: number,
-    ) {
-        if (!this.velocityPipeline) {
-            this.velocityPipeline = this.createVelocityPipeline(device);
-            this.velocityBindGroupLayout = this.velocityPipeline.getBindGroupLayout(0);
-        }
-
-        const bindGroup = device.createBindGroup({
-            layout: this.velocityBindGroupLayout,
-            entries: [
-                { binding: 0, resource: { buffer: currentBuffer } },
-                { binding: 1, resource: { buffer: previousBuffer } },
-                { binding: 2, resource: { buffer: velocityBuffer } },
-            ],
-        });
-        const pass = commandEncoder.beginComputePass();
-        pass.setPipeline(this.velocityPipeline);
-        pass.setBindGroup(0, bindGroup);
-        pass.dispatchWorkgroups(Math.ceil(vertexCount / WORKGROUP_SIZE));
-        pass.end();
-    }
-
-    private createVelocityPipeline(device: GPUDeviceLike) {
-        return device.createComputePipeline({
-            layout: 'auto',
-            compute: {
-                module: device.createShaderModule({
-                    code: `
-struct ProjectedVertex {
-    screenX: f32,
-    screenY: f32,
-    depth: f32,
-}
-
-@group(0) @binding(0) var<storage, read> currentProjected: array<ProjectedVertex>;
-@group(0) @binding(1) var<storage, read> previousProjected: array<ProjectedVertex>;
-@group(0) @binding(2) var<storage, read_write> velocity: array<vec2<f32>>;
-
-@compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
-    let index = globalId.x;
-    if (index >= arrayLength(&velocity)) {
-        return;
-    }
-
-    let current = currentProjected[index];
-    let previous = previousProjected[index];
-    velocity[index] = vec2<f32>(
-        current.screenX - previous.screenX,
-        current.screenY - previous.screenY,
-    );
-}
-                    `,
-                }),
-                entryPoint: 'main',
-            },
-        });
     }
 
     private resolveFrameWaiters(frameId: number, ready: boolean) {

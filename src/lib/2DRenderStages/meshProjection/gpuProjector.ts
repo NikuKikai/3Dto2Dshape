@@ -482,7 +482,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             const projectedSize = resource.vertexCount * FLOATS_PER_PROJECTED_VERTEX * Float32Array.BYTES_PER_ELEMENT;
             const frameProjectedBuffer = device.createBuffer({
                 size: projectedSize,
-                usage: GPUBufferUsageStorage,
+                usage: GPUBufferUsageStorage | GPUBufferUsageCopySrc,
             });
             const bindGroup = device.createBindGroup({
                 layout: this.computeBindGroupLayout,

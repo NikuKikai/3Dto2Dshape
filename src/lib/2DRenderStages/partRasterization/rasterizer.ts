@@ -3,7 +3,7 @@ import { computeOrientedBounds2D, type OrientedBounds2D } from '../../orientedBo
 import type { Point2D } from '../../2DRenderShared/types';
 import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
-import type { GpuMeshProjection, PartProjectionBounds } from '../meshProjection/projector';
+import type { GpuMeshProjection, PartProjectionBounds } from '../meshProjection';
 
 type GPUBufferLike = any;
 type GPUDeviceLike = any;

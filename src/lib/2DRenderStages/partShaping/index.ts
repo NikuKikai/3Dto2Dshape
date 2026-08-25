@@ -1,7 +1,7 @@
 import type { GpuDepthAtlasState } from '../partRasterization/rasterizer';
 import type { ProjectionPartSource } from '../../modelParts';
 import { recordPerfSample } from '../../perfLogger';
-import type { ProjectionFrameResult } from '../meshProjection/projector';
+import type { ProjectionFrameResult } from '../meshProjection';
 import type { ProjectionMaskState, ProjectionOverlaySettings } from '../../2DRenderShared/types';
 import { getGpuPartRasterizer } from '../partRasterization/rasterizer';
 import { buildProjectedPartShapeFromRasterData } from './partAssembler';

@@ -108,7 +108,7 @@ flowchart TD
 | `CPU: Part Bounds Reduction` | [2DRenderStages/meshProjection/cpuProjector.ts](src/lib/2DRenderStages/meshProjection/cpuProjector.ts) |
 | `GPU: Mesh Projection` | [2DRenderStages/meshProjection/projector.ts](src/lib/2DRenderStages/meshProjection/projector.ts) |
 | `GPU: Part Bounds Reduction` | [2DRenderStages/meshProjection/projector.ts](src/lib/2DRenderStages/meshProjection/projector.ts) |
-| `GPU: Velocity Compute` | [2DRenderStages/meshProjection/cpuProjector.ts](src/lib/2DRenderStages/meshProjection/cpuProjector.ts) |
+| `GPU: Velocity Compute` | [2DRenderStages/meshProjection/index.ts](src/lib/2DRenderStages/meshProjection/index.ts) |
 | `CPU: Atlas Request Packing` | [2DRenderStages/partRasterization/](src/lib/2DRenderStages/partRasterization/) |
 | `GPU: Coverage Count Raster` | [2DRenderStages/partRasterization/](src/lib/2DRenderStages/partRasterization/) |
 | `GPU: Shared-Chain Mask Raster` | [2DRenderStages/partRasterization/](src/lib/2DRenderStages/partRasterization/) |
