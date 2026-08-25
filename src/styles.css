@@ -8,8 +8,8 @@ body,
 
 body {
     overflow: hidden;
-    background: #f4f1ea;
-    color: #181512;
+    background: #0f1720;
+    color: #1b2430;
     font-family: "Segoe UI", "Helvetica Neue", sans-serif;
 }
 
@@ -19,22 +19,49 @@ canvas {
 
 .app-shell {
     display: grid;
-    grid-template-columns: 420px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: 400px minmax(0, 1fr) minmax(0, 1fr);
     width: 100%;
     height: 100%;
-    background: #0a0a0a;
+    background: #111827;
 }
 
 .part-panel {
     height: 100%;
-    padding: 14px;
+    box-sizing: border-box;
+    padding: 4px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 4px;
     overflow: hidden;
-    background: rgba(255, 251, 245, 0.82);
-    border: 1px solid rgba(24, 21, 18, 0.1);
-    backdrop-filter: blur(16px);
+    background:
+        radial-gradient(circle at top left, rgba(195, 226, 255, 0.75), transparent 34%),
+        linear-gradient(180deg, rgba(248, 250, 252, 0.94), rgba(232, 238, 246, 0.92));
+    border-right: 1px solid rgba(15, 23, 42, 0.16);
+    box-shadow: 14px 0 34px rgba(15, 23, 42, 0.18);
+    backdrop-filter: blur(18px);
+}
+
+.panel-card {
+    border: 1px solid rgba(95, 111, 130, 0.16);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.54);
+}
+
+.playback-card {
+    flex: 0 0 auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.panel-workspace {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
 }
 
 .viewport-pane,
@@ -44,8 +71,10 @@ canvas {
     min-height: 0;
     overflow: hidden;
     background: #87ceeb;
+}
+
+.result-pane {
     border-left: 2px solid rgba(18, 36, 52, 0.28);
-    box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.22);
 }
 
 .viewport {
@@ -70,27 +99,101 @@ canvas {
 .projection-button-row {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
+    gap: 4px;
+}
+
+.projection-select {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748b;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
 }
 
 .projection-select select {
     width: 100%;
-    height: 36px;
-    padding: 0 10px;
-    border: 1px solid rgba(24, 21, 18, 0.12);
-    background: rgba(255, 255, 255, 0.72);
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid rgba(100, 116, 139, 0.28);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.82);
     color: inherit;
+    outline: none;
 }
 
 .projection-slider {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     font-size: 12px;
+    color: #475569;
 }
 
 .projection-slider input {
     width: 100%;
+    accent-color: #1f6feb;
+}
+
+.panel-tabs {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    padding: 2px;
+    border-radius: 9px;
+    background: rgba(148, 163, 184, 0.18);
+}
+
+.panel-tab {
+    height: 28px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    font-weight: 700;
+}
+
+.panel-tab.active {
+    background: rgba(255, 255, 255, 0.9);
+    color: #0f172a;
+    box-shadow: 0 8px 18px rgba(51, 65, 85, 0.12);
+}
+
+.parameter-page,
+.parts-page {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow: hidden;
+}
+
+.parameter-page {
+    overflow: auto;
+    padding-right: 4px;
+}
+
+.control-section {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 9px;
+    background: rgba(248, 250, 252, 0.58);
+}
+
+.control-section-title {
+    font-size: 11px;
+    font-weight: 800;
+    color: #64748b;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
 }
 
 .part-list {
@@ -112,81 +215,92 @@ canvas {
     right: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 1px;
 }
 
 .part-row {
     display: flex;
-    min-height: 40px;
+    min-height: 24px;
     align-items: stretch;
-    gap: 6px;
-    margin-bottom: 4px;
-}
-
-.part-toggle {
-    width: 28px;
-    flex: 0 0 28px;
-    border: 1px solid rgba(24, 21, 18, 0.12);
-    background: rgba(255, 255, 255, 0.72);
-    color: inherit;
-    cursor: pointer;
-}
-
-.part-toggle.ghost {
-    opacity: 0.35;
-    cursor: default;
+    margin-bottom: 1px;
 }
 
 .part-chip {
     flex: 1 1 auto;
-    padding: 10px 12px;
+    min-height: 24px;
+    padding: 3px 7px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    border: 1px solid rgba(24, 21, 18, 0.12);
-    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(100, 116, 139, 0.22);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.74);
     color: inherit;
     cursor: pointer;
     text-align: left;
+    box-shadow: 0 3px 10px rgba(51, 65, 85, 0.05);
+    transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.icon-chip {
+    justify-content: center;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 800;
+}
+
+.part-chip:hover,
+.panel-tab:hover {
+    background: rgba(255, 255, 255, 0.96);
 }
 
 .part-chip-label {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
     min-width: 0;
+}
+
+.part-row-chip {
+    width: 100%;
+}
+
+.all-part-chip {
+    flex: 0 0 24px;
+    min-height: 24px;
+    height: 24px;
+}
+
+.part-toggle-inline {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    background: rgba(100, 116, 139, 0.16);
+    color: inherit;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+}
+
+.part-toggle-inline.ghost {
+    background: transparent;
 }
 
 .part-swatch {
     width: 12px;
     height: 12px;
     flex: 0 0 12px;
-    border: 1px solid rgba(24, 21, 18, 0.18);
+    border: 1px solid rgba(15, 23, 42, 0.2);
+    border-radius: 999px;
 }
 
 .part-chip.active {
-    background: #181512;
-    color: #f8f4ed;
-    border-color: #181512;
-}
-
-.debug-panel {
-    flex: 0 0 220px;
-    min-height: 220px;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(24, 21, 18, 0.12);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    overflow: auto;
-    font-size: 12px;
-    line-height: 1.35;
-}
-
-.debug-item {
-    padding: 8px;
-    background: rgba(255, 255, 255, 0.62);
-    border: 1px solid rgba(24, 21, 18, 0.1);
-    word-break: break-word;
+    background: rgba(30, 136, 229, 0.14);
+    color: #0f3d5f;
+    border-color: rgba(30, 136, 229, 0.5);
+    box-shadow: inset 3px 0 0 rgba(30, 136, 229, 0.72);
 }

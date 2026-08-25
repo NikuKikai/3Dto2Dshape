@@ -11,7 +11,6 @@ import {
     areModelTexturesReady,
     getTriangleSampleDebugInfo,
     splitModelParts,
-    type MaterialDebugInfo,
     type PartNode,
     type ProjectionPartSource,
 } from './lib/modelParts';
@@ -286,9 +285,9 @@ function App() {
         showContours: true,
         opacity: 1,
         minTriangleCount: 40,
-        motionDragStrength: 0.7,
+        motionDragStrength: 1.0,
         motionDragDotThreshold: 0.2,
-        motionDragMaxPixels: 24,
+        motionDragMaxPixels: 100,
     });
     const visibleLeafIdsRef = useRef<Set<string> | null>(null);
     const selectedAnimationRef = useRef<string>(VMD_ANIMATION_OPTIONS[0].value);
@@ -303,7 +302,6 @@ function App() {
     const currentAnimationTimeRef = useRef(0);
     const currentAnimationDurationRef = useRef(0);
     const [parts, setParts] = useState<PartNode[]>([]);
-    const [debugMaterials, setDebugMaterials] = useState<MaterialDebugInfo[]>([]);
     const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
     const [projectionSettings, setProjectionSettings] = useState<ProjectionOverlaySettings>(
         projectionSettingsRef.current,
@@ -602,7 +600,6 @@ function App() {
                 });
             });
             setParts(segmentation.parts);
-            setDebugMaterials(segmentation.debugMaterials);
             segmentationReady = true;
             void tryAttachMmdAnimation();
         };
@@ -944,7 +941,6 @@ function App() {
         <div className="app-shell">
             <PartPanel
                 parts={parts}
-                debugMaterials={debugMaterials}
                 selectedPartId={selectedPartId}
                 projectionSettings={projectionSettings}
                 animationOptions={[...VMD_ANIMATION_OPTIONS]}

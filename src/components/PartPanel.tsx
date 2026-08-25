@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { MaterialDebugInfo, PartNode } from '../lib/modelParts';
+import type { PartNode } from '../lib/modelParts';
 import type { ProjectionOverlaySettings } from '../lib/2DRenderShared/types';
 
 type PartPanelProps = {
   parts: PartNode[];
-  debugMaterials: MaterialDebugInfo[];
   selectedPartId: string | null;
   projectionSettings: ProjectionOverlaySettings;
   animationOptions: Array<{ label: string; value: string }>;
@@ -33,8 +32,8 @@ type VisiblePartRow = {
   swatchColor?: string;
 };
 
-const ROW_HEIGHT = 40;
-const ROW_GAP = 4;
+const ROW_HEIGHT = 24;
+const ROW_GAP = 1;
 const ROW_STRIDE = ROW_HEIGHT + ROW_GAP;
 const OVERSCAN_ROWS = 8;
 
@@ -105,7 +104,6 @@ const collectParentPaths = (parts: PartNode[]) => {
 
 function PartPanel({
   parts,
-  debugMaterials,
   selectedPartId,
   projectionSettings,
   animationOptions,
@@ -123,6 +121,7 @@ function PartPanel({
   onProjectionSettingsChange,
 }: PartPanelProps) {
   const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(() => collectParentPaths(parts));
+  const [activeTab, setActiveTab] = useState<'parameters' | 'parts'>('parameters');
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(320);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -180,8 +179,9 @@ function PartPanel({
 
   return (
     <aside className="part-panel">
-      <div className="projection-controls">
+      <section className="panel-card playback-card">
         <label className="projection-select">
+          <span>Motion</span>
           <select
             value={selectedAnimation}
             onChange={(event) => onAnimationChange(event.currentTarget.value)}
@@ -194,25 +194,18 @@ function PartPanel({
           </select>
         </label>
         <div className="projection-button-row">
+          <button type="button" className="part-chip icon-chip" onClick={onStepBackwardStrideFrames} aria-label="Back by frame step">|&lt;</button>
+          <button type="button" className="part-chip icon-chip" onClick={onStepBackwardSingleFrame} aria-label="Back one frame">&lt;</button>
           <button
             type="button"
-            className={isPlaybackPaused ? 'part-chip' : 'part-chip active'}
+            className={isPlaybackPaused ? 'part-chip icon-chip' : 'part-chip icon-chip active'}
             onClick={onTogglePlaybackPaused}
+            aria-label={isPlaybackPaused ? 'Play' : 'Pause'}
           >
-            {isPlaybackPaused ? 'Play' : 'Pause'}
+            {isPlaybackPaused ? '▶' : 'Ⅱ'}
           </button>
-          <button type="button" className="part-chip" onClick={onStepBackwardStrideFrames}>
-            -S
-          </button>
-          <button type="button" className="part-chip" onClick={onStepBackwardSingleFrame}>
-            -1
-          </button>
-          <button type="button" className="part-chip" onClick={onStepForwardSingleFrame}>
-            +1
-          </button>
-          <button type="button" className="part-chip" onClick={onStepForwardStrideFrames}>
-            +S
-          </button>
+          <button type="button" className="part-chip icon-chip" onClick={onStepForwardSingleFrame} aria-label="Forward one frame">&gt;</button>
+          <button type="button" className="part-chip icon-chip" onClick={onStepForwardStrideFrames} aria-label="Forward by frame step">&gt;|</button>
         </div>
         <label className="projection-slider">
           <span>Frame Step {frameStride}</span>
@@ -225,192 +218,215 @@ function PartPanel({
             onChange={(event) => onFrameStrideChange(Number(event.currentTarget.value))}
           />
         </label>
-        <button
-          type="button"
-          className={projectionSettings.enabled ? 'part-chip active' : 'part-chip'}
-          onClick={() =>
-            onProjectionSettingsChange({
-              ...projectionSettings,
-              enabled: !projectionSettings.enabled,
-            })
-          }
-        >
-          Overlay
-        </button>
-        <button
-          type="button"
-          className={projectionSettings.showContours ? 'part-chip active' : 'part-chip'}
-          onClick={() =>
-            onProjectionSettingsChange({
-              ...projectionSettings,
-              showContours: !projectionSettings.showContours,
-            })
-          }
-        >
-          Contours
-        </button>
-        <button
-          type="button"
-          className={projectionSettings.meshProjectionMode === 'cpu' ? 'part-chip active' : 'part-chip'}
-          onClick={() =>
-            onProjectionSettingsChange({
-              ...projectionSettings,
-              meshProjectionMode: projectionSettings.meshProjectionMode === 'cpu' ? 'gpu' : 'cpu',
-            })
-          }
-        >
-          Mesh {projectionSettings.meshProjectionMode.toUpperCase()}
-        </button>
-        <label className="projection-slider">
-          <span>Simplify {projectionSettings.simplifyEpsilon.toFixed(1)}</span>
-          <input
-            type="range"
-            min="0"
-            max="24"
-            step="0.5"
-            value={projectionSettings.simplifyEpsilon}
-            onChange={(event) =>
-              onProjectionSettingsChange({
-                ...projectionSettings,
-                simplifyEpsilon: Number(event.currentTarget.value),
-              })
-            }
-          />
-        </label>
-        <label className="projection-slider">
-          <span>Min Triangles {projectionSettings.minTriangleCount}</span>
-          <input
-            type="range"
-            min="4"
-            max="240"
-            step="4"
-            value={projectionSettings.minTriangleCount}
-            onChange={(event) =>
-              onProjectionSettingsChange({
-                ...projectionSettings,
-                minTriangleCount: Number(event.currentTarget.value),
-              })
-            }
-          />
-        </label>
-        <label className="projection-slider">
-          <span>Trail Strength {projectionSettings.motionDragStrength.toFixed(2)}</span>
-          <input
-            type="range"
-            min="0"
-            max="2"
-            step="0.05"
-            value={projectionSettings.motionDragStrength}
-            onChange={(event) =>
-              onProjectionSettingsChange({
-                ...projectionSettings,
-                motionDragStrength: Number(event.currentTarget.value),
-              })
-            }
-          />
-        </label>
-        <label className="projection-slider">
-          <span>Outer Side Bias {projectionSettings.motionDragDotThreshold.toFixed(2)}</span>
-          <input
-            type="range"
-            min="-1"
-            max="1"
-            step="0.05"
-            value={projectionSettings.motionDragDotThreshold}
-            onChange={(event) =>
-              onProjectionSettingsChange({
-                ...projectionSettings,
-                motionDragDotThreshold: Number(event.currentTarget.value),
-              })
-            }
-          />
-        </label>
-        <label className="projection-slider">
-          <span>Trail Limit {projectionSettings.motionDragMaxPixels}</span>
-          <input
-            type="range"
-            min="0"
-            max="80"
-            step="1"
-            value={projectionSettings.motionDragMaxPixels}
-            onChange={(event) =>
-              onProjectionSettingsChange({
-                ...projectionSettings,
-                motionDragMaxPixels: Number(event.currentTarget.value),
-              })
-            }
-          />
-        </label>
-      </div>
-      <button
-        type="button"
-        className={selectedPartId === null ? 'part-chip active' : 'part-chip'}
-        onClick={() => onSelect(null)}
-      >
-        All
-      </button>
-      <div
-        ref={listRef}
-        className="part-list"
-        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-      >
-        <div className="part-list-spacer" style={{ height: `${totalHeight}px` }}>
-          <div
-            className="part-list-window"
-            style={{ transform: `translateY(${startIndex * ROW_STRIDE}px)` }}
+      </section>
+
+      <section className="panel-workspace">
+        <div className="panel-tabs">
+          <button
+            type="button"
+            className={activeTab === 'parameters' ? 'panel-tab active' : 'panel-tab'}
+            onClick={() => setActiveTab('parameters')}
           >
-        {renderedRows.map((row) => {
-          const isCollapsed = collapsedPaths.has(row.path);
-          return (
-            <div key={row.path} className="part-row" style={{ paddingLeft: `${row.depth * 18}px` }}>
-              <button
-                type="button"
-                className={row.hasChildren ? 'part-toggle' : 'part-toggle ghost'}
-                onClick={row.hasChildren ? () => handleToggleCollapse(row.path) : undefined}
-                aria-label={row.hasChildren ? `Toggle ${row.label}` : undefined}
-              >
-                {row.hasChildren ? (isCollapsed ? '+' : '-') : ''}
-              </button>
-              <button
-                type="button"
-                className={selectedPartId === row.id ? 'part-chip active' : 'part-chip'}
-                onClick={() => onSelect(row.id)}
-              >
-                <span className="part-chip-label">
-                  {row.swatchColor ? (
-                    <span
-                      className="part-swatch"
-                      style={{ backgroundColor: row.swatchColor }}
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                  <span>
-                    {row.label}
-                    {row.hasChildren ? ` (${row.childCount})` : ''}
-                  </span>
-                </span>
-                <span>{row.triangleCount}</span>
-              </button>
-            </div>
-          );
-        })}
-          </div>
+            Parameters
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'parts' ? 'panel-tab active' : 'panel-tab'}
+            onClick={() => setActiveTab('parts')}
+          >
+            Parts
+          </button>
         </div>
-      </div>
-      <div className="debug-panel">
-        {debugMaterials.map((entry) => (
-          <div key={entry.materialName} className="debug-item">
-            <div>{entry.materialName}</div>
-            <div>{entry.mapKind}</div>
-            <div>{entry.mapFileName ?? '(no file)'}</div>
-            <div>{entry.materialColor}</div>
-            <div>
-              {entry.imageWidth ?? '-'} x {entry.imageHeight ?? '-'}
+
+        {activeTab === 'parameters' ? (
+          <div className="parameter-page">
+            <div className="control-section">
+              <div className="control-section-title">Mesh Projection</div>
+              <button
+                type="button"
+                className={projectionSettings.meshProjectionMode === 'cpu' ? 'part-chip active' : 'part-chip'}
+                onClick={() =>
+                  onProjectionSettingsChange({
+                    ...projectionSettings,
+                    meshProjectionMode: projectionSettings.meshProjectionMode === 'cpu' ? 'gpu' : 'cpu',
+                  })
+                }
+              >
+                Mesh {projectionSettings.meshProjectionMode.toUpperCase()}
+              </button>
             </div>
-            <div>{entry.sampleColors.join(', ') || '(none)'}</div>
+
+            <div className="control-section">
+              <div className="control-section-title">Rasterization</div>
+              <label className="projection-slider">
+                <span>Min Triangles {projectionSettings.minTriangleCount}</span>
+                <input
+                  type="range"
+                  min="4"
+                  max="240"
+                  step="4"
+                  value={projectionSettings.minTriangleCount}
+                  onChange={(event) =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      minTriangleCount: Number(event.currentTarget.value),
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="control-section">
+              <div className="control-section-title">Part Shaping</div>
+              <label className="projection-slider">
+                <span>Simplify Epsilon {projectionSettings.simplifyEpsilon.toFixed(1)}</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="24"
+                  step="0.5"
+                  value={projectionSettings.simplifyEpsilon}
+                  onChange={(event) =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      simplifyEpsilon: Number(event.currentTarget.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="projection-slider">
+                <span>MotionTrail Strength {projectionSettings.motionDragStrength.toFixed(2)}</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="0.05"
+                  value={projectionSettings.motionDragStrength}
+                  onChange={(event) =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      motionDragStrength: Number(event.currentTarget.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="projection-slider">
+                <span>Motion Side Threshold {projectionSettings.motionDragDotThreshold.toFixed(2)}</span>
+                <input
+                  type="range"
+                  min="-1"
+                  max="1"
+                  step="0.05"
+                  value={projectionSettings.motionDragDotThreshold}
+                  onChange={(event) =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      motionDragDotThreshold: Number(event.currentTarget.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="projection-slider">
+                <span>Motion Trail Limit {projectionSettings.motionDragMaxPixels}</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="200"
+                  step="1"
+                  value={projectionSettings.motionDragMaxPixels}
+                  onChange={(event) =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      motionDragMaxPixels: Number(event.currentTarget.value),
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="control-section">
+              <div className="control-section-title">Composition</div>
+              <button
+                type="button"
+                className={projectionSettings.showContours ? 'part-chip active' : 'part-chip'}
+                onClick={() =>
+                  onProjectionSettingsChange({
+                    ...projectionSettings,
+                    showContours: !projectionSettings.showContours,
+                  })
+                }
+              >
+                Draw Contours
+              </button>
+            </div>
           </div>
-        ))}
-      </div>
+        ) : (
+          <div className="parts-page">
+            <button
+              type="button"
+              className={selectedPartId === null ? 'part-chip all-part-chip active' : 'part-chip all-part-chip'}
+              onClick={() => onSelect(null)}
+            >
+              All
+            </button>
+            <div
+              ref={listRef}
+              className="part-list"
+              onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+            >
+              <div className="part-list-spacer" style={{ height: `${totalHeight}px` }}>
+                <div
+                  className="part-list-window"
+                  style={{ transform: `translateY(${startIndex * ROW_STRIDE}px)` }}
+                >
+                  {renderedRows.map((row) => {
+                    const isCollapsed = collapsedPaths.has(row.path);
+                    return (
+                      <div key={row.path} className="part-row" style={{ paddingLeft: `${row.depth * 10}px` }}>
+                        <button
+                          type="button"
+                          className={selectedPartId === row.id ? 'part-chip part-row-chip active' : 'part-chip part-row-chip'}
+                          onClick={() => onSelect(row.id)}
+                        >
+                          <span className="part-chip-label">
+                            <span
+                              className={row.hasChildren ? 'part-toggle-inline' : 'part-toggle-inline ghost'}
+                              onClick={(event) => {
+                                if (!row.hasChildren) {
+                                  return;
+                                }
+                                event.stopPropagation();
+                                handleToggleCollapse(row.path);
+                              }}
+                              aria-label={row.hasChildren ? `Toggle ${row.label}` : undefined}
+                              role={row.hasChildren ? 'button' : undefined}
+                              tabIndex={row.hasChildren ? 0 : -1}
+                            >
+                              {row.hasChildren ? (isCollapsed ? '+' : '-') : ''}
+                            </span>
+                            {row.swatchColor ? (
+                              <span
+                                className="part-swatch"
+                                style={{ backgroundColor: row.swatchColor }}
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            <span>
+                              {row.label}
+                              {row.hasChildren ? ` (${row.childCount})` : ''}
+                            </span>
+                          </span>
+                          <span>{row.triangleCount}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
     </aside>
   );
 }
