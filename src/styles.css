@@ -102,6 +102,36 @@ canvas {
     gap: 4px;
 }
 
+.option-button-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px;
+    padding: 2px;
+    border-radius: 8px;
+    background: rgba(148, 163, 184, 0.16);
+}
+
+.option-button {
+    height: 25px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 800;
+}
+
+.option-button:hover {
+    background: rgba(255, 255, 255, 0.62);
+}
+
+.option-button.active {
+    background: rgba(30, 136, 229, 0.14);
+    color: #0f3d5f;
+    border-color: rgba(30, 136, 229, 0.42);
+}
+
 .projection-select {
     display: flex;
     flex-direction: column;

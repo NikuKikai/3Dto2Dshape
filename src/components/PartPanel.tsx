@@ -242,18 +242,32 @@ function PartPanel({
           <div className="parameter-page">
             <div className="control-section">
               <div className="control-section-title">Mesh Projection</div>
-              <button
-                type="button"
-                className={projectionSettings.meshProjectionMode === 'cpu' ? 'part-chip active' : 'part-chip'}
-                onClick={() =>
-                  onProjectionSettingsChange({
-                    ...projectionSettings,
-                    meshProjectionMode: projectionSettings.meshProjectionMode === 'cpu' ? 'gpu' : 'cpu',
-                  })
-                }
-              >
-                Mesh {projectionSettings.meshProjectionMode.toUpperCase()}
-              </button>
+              <div className="option-button-row">
+                <button
+                  type="button"
+                  className={projectionSettings.meshProjectionMode === 'cpu' ? 'option-button active' : 'option-button'}
+                  onClick={() =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      meshProjectionMode: 'cpu',
+                    })
+                  }
+                >
+                  CPU
+                </button>
+                <button
+                  type="button"
+                  className={projectionSettings.meshProjectionMode === 'gpu' ? 'option-button active' : 'option-button'}
+                  onClick={() =>
+                    onProjectionSettingsChange({
+                      ...projectionSettings,
+                      meshProjectionMode: 'gpu',
+                    })
+                  }
+                >
+                  GPU
+                </button>
+              </div>
             </div>
 
             <div className="control-section">
