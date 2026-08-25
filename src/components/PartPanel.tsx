@@ -6,10 +6,15 @@ type PartPanelProps = {
   parts: PartNode[];
   selectedPartId: string | null;
   projectionSettings: ProjectionOverlaySettings;
+  modelOptions: Array<{ label: string; value: string }>;
+  selectedModel: string;
   animationOptions: Array<{ label: string; value: string }>;
   selectedAnimation: string;
   isPlaybackPaused: boolean;
   frameStride: number;
+  onModelChange: (value: string) => void;
+  onAddModelDirectory: () => void;
+  onAddAnimationFile: (file: File) => void;
   onAnimationChange: (value: string) => void;
   onTogglePlaybackPaused: () => void;
   onStepBackwardStrideFrames: () => void;
@@ -106,10 +111,15 @@ function PartPanel({
   parts,
   selectedPartId,
   projectionSettings,
+  modelOptions,
+  selectedModel,
   animationOptions,
   selectedAnimation,
   isPlaybackPaused,
   frameStride,
+  onModelChange,
+  onAddModelDirectory,
+  onAddAnimationFile,
   onAnimationChange,
   onTogglePlaybackPaused,
   onStepBackwardStrideFrames,
@@ -125,6 +135,7 @@ function PartPanel({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(320);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const animationInputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleRows = useMemo(() => flattenVisibleParts(parts, collapsedPaths), [parts, collapsedPaths]);
   const totalHeight = Math.max(0, visibleRows.length * ROW_STRIDE - ROW_GAP);
@@ -180,19 +191,55 @@ function PartPanel({
   return (
     <aside className="part-panel">
       <section className="panel-card playback-card">
-        <label className="projection-select">
-          <span>Motion</span>
-          <select
-            value={selectedAnimation}
-            onChange={(event) => onAnimationChange(event.currentTarget.value)}
-          >
-            {animationOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="asset-select-row">
+          <label className="projection-select">
+            <span>Model</span>
+            <select
+              value={selectedModel}
+              onChange={(event) => onModelChange(event.currentTarget.value)}
+            >
+              {modelOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="asset-add-button" onClick={onAddModelDirectory}>
+            +
+          </button>
+        </div>
+        <div className="asset-select-row">
+          <label className="projection-select">
+            <span>Motion</span>
+            <select
+              value={selectedAnimation}
+              onChange={(event) => onAnimationChange(event.currentTarget.value)}
+            >
+              {animationOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="asset-add-button" onClick={() => animationInputRef.current?.click()}>
+            +
+          </button>
+          <input
+            ref={animationInputRef}
+            className="file-input"
+            type="file"
+            accept=".vmd"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) {
+                onAddAnimationFile(file);
+              }
+            }}
+          />
+        </div>
         <div className="projection-button-row">
           <button type="button" className="part-chip icon-chip" onClick={onStepBackwardStrideFrames} aria-label="Back by frame step">|&lt;</button>
           <button type="button" className="part-chip icon-chip" onClick={onStepBackwardSingleFrame} aria-label="Back one frame">&lt;</button>

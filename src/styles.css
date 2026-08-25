@@ -133,6 +133,8 @@ canvas {
 }
 
 .projection-select {
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -152,6 +154,34 @@ canvas {
     background: rgba(255, 255, 255, 0.82);
     color: inherit;
     outline: none;
+}
+
+.asset-select-row {
+    display: flex;
+    align-items: end;
+    gap: 4px;
+}
+
+.asset-add-button {
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    border: 1px solid rgba(100, 116, 139, 0.28);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.76);
+    color: #475569;
+    cursor: pointer;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.asset-add-button:hover {
+    background: rgba(255, 255, 255, 0.96);
+}
+
+.file-input {
+    display: none;
 }
 
 .projection-slider {

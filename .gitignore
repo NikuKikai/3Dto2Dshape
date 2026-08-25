@@ -1,5 +1,6 @@
 
 models
+.env.local
 .npm-cache
 dist
 node_modules

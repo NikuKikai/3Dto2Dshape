@@ -25,23 +25,111 @@ type MaterialState = {
     visible: boolean;
 };
 
+type AssetOption = {
+    label: string;
+    value: string;
+    url: string;
+    objectUrl?: string;
+    resourceUrls?: Map<string, string>;
+};
+
+type FileSystemDirectoryHandleLike = {
+    values: () => AsyncIterable<FileSystemHandleLike>;
+};
+
+type FileSystemHandleLike = {
+    kind: 'file' | 'directory';
+    name: string;
+    getFile?: () => Promise<File>;
+    values?: () => AsyncIterable<FileSystemHandleLike>;
+};
+
+type WindowWithDirectoryPicker = Window & {
+    showDirectoryPicker?: () => Promise<FileSystemDirectoryHandleLike>;
+};
+
 const INITIAL_POSE_ANIMATION_VALUE = '__initial_pose__';
 const ANIMATION_FRAME_SECONDS = 1 / 30;
 
-const VMD_ANIMATION_OPTIONS = [
-    {
-        label: 'Initial Pose',
-        value: INITIAL_POSE_ANIMATION_VALUE,
-    },
-    {
-        label: 'Aerial',
-        value: 'Aerial.vmd',
-    },
-    {
-        label: '我最可爱的地方_30s免费版',
-        value: '我最可爱的地方_30s免费版.vmd',
-    },
-] as const;
+const withBaseUrl = (path: string) => {
+    if (/^(blob:|https?:|data:)/.test(path)) {
+        return path;
+    }
+    return `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;
+};
+
+const parseLocalAssetOptions = (source: string | undefined, prefix: string): AssetOption[] => {
+    if (!source) {
+        return [];
+    }
+
+    return source
+        .split(';')
+        .map((entry, index) => {
+            const [rawLabel, ...urlParts] = entry.split('=');
+            const url = urlParts.join('=').trim();
+            const label = rawLabel.trim();
+            if (!label || !url) {
+                return null;
+            }
+            return {
+                label,
+                value: `${prefix}:local:${index}`,
+                url: withBaseUrl(url),
+            } satisfies AssetOption;
+        })
+        .filter((option): option is AssetOption => option !== null);
+};
+
+const LOCAL_MODEL_OPTIONS = parseLocalAssetOptions(import.meta.env.VITE_LOCAL_PMX_MODELS, 'model');
+const LOCAL_ANIMATION_OPTIONS = parseLocalAssetOptions(import.meta.env.VITE_LOCAL_VMD_MOTIONS, 'motion');
+
+const normalizeAssetPath = (path: string) =>
+    decodeURIComponent(path)
+        .replace(/\\/g, '/')
+        .replace(/^\.?\//, '')
+        .toLowerCase();
+
+const getAssetFileName = (path: string) => normalizeAssetPath(path).split('/').pop() ?? '';
+
+const collectDirectoryFiles = async (
+    directory: FileSystemDirectoryHandleLike,
+    basePath = '',
+): Promise<Array<{ path: string; file: File }>> => {
+    const files: Array<{ path: string; file: File }> = [];
+
+    for await (const handle of directory.values()) {
+        const path = `${basePath}${handle.name}`;
+        if (handle.kind === 'file' && handle.getFile) {
+            files.push({ path, file: await handle.getFile() });
+            continue;
+        }
+        if (handle.kind === 'directory' && handle.values) {
+            files.push(...await collectDirectoryFiles(handle as FileSystemDirectoryHandleLike, `${path}/`));
+        }
+    }
+
+    return files;
+};
+
+const createDirectoryResourceUrls = (files: Array<{ path: string; file: File }>) => {
+    const resourceUrls = new Map<string, string>();
+    files.forEach(({ path, file }) => {
+        const objectUrl = URL.createObjectURL(file);
+        resourceUrls.set(normalizeAssetPath(path), objectUrl);
+        resourceUrls.set(getAssetFileName(path), objectUrl);
+    });
+    return resourceUrls;
+};
+
+const resolveModelResourceUrl = (url: string, resources?: Map<string, string>) => {
+    if (!resources) {
+        return url;
+    }
+
+    const normalized = normalizeAssetPath(url);
+    return resources.get(normalized) ?? resources.get(getAssetFileName(normalized)) ?? url;
+};
 
 let ammoPromise: Promise<unknown> | null = null;
 
@@ -290,7 +378,13 @@ function App() {
         motionDragMaxPixels: 100,
     });
     const visibleLeafIdsRef = useRef<Set<string> | null>(null);
-    const selectedAnimationRef = useRef<string>(VMD_ANIMATION_OPTIONS[0].value);
+    const selectedModelRef = useRef<string>(LOCAL_MODEL_OPTIONS[0]?.value ?? '');
+    const selectedAnimationRef = useRef<string>(
+        LOCAL_ANIMATION_OPTIONS[0]?.value ?? (LOCAL_MODEL_OPTIONS[0] ? INITIAL_POSE_ANIMATION_VALUE : ''),
+    );
+    const modelOptionsRef = useRef<AssetOption[]>(LOCAL_MODEL_OPTIONS);
+    const animationOptionsRef = useRef<AssetOption[]>(LOCAL_ANIMATION_OPTIONS);
+    const reloadModelRef = useRef<(() => void) | null>(null);
     const reloadAnimationRef = useRef<(() => void) | null>(null);
     const stepBackwardStrideFramesRef = useRef<(() => void) | null>(null);
     const stepBackwardSingleFrameRef = useRef<(() => void) | null>(null);
@@ -303,11 +397,14 @@ function App() {
     const currentAnimationDurationRef = useRef(0);
     const [parts, setParts] = useState<PartNode[]>([]);
     const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+    const [modelOptions, setModelOptions] = useState<AssetOption[]>(LOCAL_MODEL_OPTIONS);
+    const [animationOptions, setAnimationOptions] = useState<AssetOption[]>(LOCAL_ANIMATION_OPTIONS);
     const [projectionSettings, setProjectionSettings] = useState<ProjectionOverlaySettings>(
         projectionSettingsRef.current,
     );
+    const [selectedModel, setSelectedModel] = useState<string>(LOCAL_MODEL_OPTIONS[0]?.value ?? '');
     const [selectedAnimation, setSelectedAnimation] = useState<string>(
-        VMD_ANIMATION_OPTIONS[0].value,
+        LOCAL_ANIMATION_OPTIONS[0]?.value ?? (LOCAL_MODEL_OPTIONS[0] ? INITIAL_POSE_ANIMATION_VALUE : ''),
     );
     const [frameStride, setFrameStride] = useState(2);
     const [isPlaybackPaused, setIsPlaybackPaused] = useState(false);
@@ -325,9 +422,73 @@ function App() {
     }, [isPlaybackPaused]);
 
     useEffect(() => {
+        modelOptionsRef.current = modelOptions;
+    }, [modelOptions]);
+
+    useEffect(() => {
+        animationOptionsRef.current = animationOptions;
+    }, [animationOptions]);
+
+    useEffect(() => {
+        selectedModelRef.current = selectedModel;
+        reloadModelRef.current?.();
+    }, [selectedModel]);
+
+    useEffect(() => {
         selectedAnimationRef.current = selectedAnimation;
         reloadAnimationRef.current?.();
     }, [selectedAnimation]);
+
+    const handleAddModelDirectory = async () => {
+        const directoryPicker = (window as WindowWithDirectoryPicker).showDirectoryPicker;
+        if (!directoryPicker) {
+            console.warn('Directory import is not supported by this browser.');
+            return;
+        }
+
+        const directory = await directoryPicker();
+        const files = await collectDirectoryFiles(directory);
+        const modelFile = files.find(({ path }) => path.toLowerCase().endsWith('.pmx'));
+        if (!modelFile) {
+            console.warn('Selected directory does not contain a PMX file.');
+            return;
+        }
+
+        const resourceUrls = createDirectoryResourceUrls(files);
+        const modelUrl = resourceUrls.get(normalizeAssetPath(modelFile.path));
+        if (!modelUrl) {
+            return;
+        }
+
+        const option: AssetOption = {
+            label: modelFile.file.name.replace(/\.pmx$/i, ''),
+            value: `model:file:${crypto.randomUUID()}`,
+            url: modelUrl,
+            objectUrl: modelUrl,
+            resourceUrls,
+        };
+        setModelOptions((current) => [...current, option]);
+        setSelectedModel(option.value);
+        if (!selectedAnimationRef.current) {
+            setSelectedAnimation(INITIAL_POSE_ANIMATION_VALUE);
+        }
+    };
+
+    const handleAddAnimationFile = (file: File) => {
+        if (!file.name.toLowerCase().endsWith('.vmd')) {
+            return;
+        }
+
+        const objectUrl = URL.createObjectURL(file);
+        const option: AssetOption = {
+            label: file.name.replace(/\.vmd$/i, ''),
+            value: `motion:file:${crypto.randomUUID()}`,
+            url: objectUrl,
+            objectUrl,
+        };
+        setAnimationOptions((current) => [...current, option]);
+        setSelectedAnimation(option.value);
+    };
 
     useEffect(() => {
         const materialStateMap = materialStateRef.current;
@@ -414,6 +575,96 @@ function App() {
         let segmentationReady = false;
         let helperAttached = false;
         let animationLoadToken = 0;
+        let modelLoadToken = 0;
+
+        const getSelectedModelOption = () =>
+            modelOptionsRef.current.find((option) => option.value === selectedModelRef.current) ?? null;
+
+        const getSelectedAnimationOption = () =>
+            animationOptionsRef.current.find((option) => option.value === selectedAnimationRef.current) ?? null;
+
+        const disposeObject = (object: THREE.Object3D) => {
+            object.traverse((child) => {
+                const meshChild = child as THREE.Mesh;
+                meshChild.geometry?.dispose?.();
+                const material = meshChild.material;
+                if (Array.isArray(material)) {
+                    material.forEach((entry) => entry.dispose());
+                } else {
+                    material?.dispose?.();
+                }
+            });
+        };
+
+        const clearDebugOverlay = () => {
+            if (!debugLineOverlay) {
+                return;
+            }
+            scene.remove(debugLineOverlay);
+            debugLineOverlay.geometry.dispose();
+            debugLineOverlay.material.dispose();
+            debugLineOverlay = null;
+        };
+
+        const resetMeshPose = (targetMesh: THREE.SkinnedMesh) => {
+            targetMesh.pose();
+            targetMesh.skeleton.pose();
+            if (targetMesh.morphTargetInfluences) {
+                targetMesh.morphTargetInfluences.fill(0);
+            }
+            targetMesh.updateMatrixWorld(true);
+            modelRef.current?.updateMatrixWorld(true);
+        };
+
+        const detachCurrentAnimation = (targetMesh: THREE.SkinnedMesh) => {
+            const helperObjects = mmdHelper.objects as Map<
+                THREE.Object3D,
+                {
+                    mixer?: THREE.AnimationMixer;
+                    physics?: { reset?: () => void };
+                }
+            >;
+            const helperObject = helperObjects.get(targetMesh);
+            helperObject?.mixer?.stopAllAction();
+            helperObject?.mixer?.uncacheRoot(targetMesh);
+            helperObject?.physics?.reset?.();
+
+            try {
+                mmdHelper.remove(targetMesh);
+            } catch {
+                // ignore missing helper entries during animation replacement
+            }
+
+            resetMeshPose(targetMesh);
+        };
+
+        const resetLoadedModelState = () => {
+            if (segmentationTimer !== null) {
+                window.clearTimeout(segmentationTimer);
+                segmentationTimer = null;
+            }
+            clearDebugOverlay();
+            if (targetMeshForAnimation) {
+                detachCurrentAnimation(targetMeshForAnimation);
+            }
+            if (model) {
+                scene.remove(model);
+                disposeObject(model);
+            }
+            model = null;
+            modelRef.current = null;
+            targetMeshForAnimation = null;
+            pendingVmdAnimation = null;
+            segmentationReady = false;
+            helperAttached = false;
+            leafMaterialMapRef.current.clear();
+            projectionPartsRef.current = [];
+            projectionMaskStateRef.current = null;
+            visibleLeafIdsRef.current = null;
+            setSelectedPartId(null);
+            setParts([]);
+            forceProjectionRefreshRef.current = true;
+        };
 
         const tryAttachMmdAnimation = async () => {
             if (
@@ -450,11 +701,7 @@ function App() {
             });
 
             try {
-                try {
-                    mmdHelper.remove(targetMesh);
-                } catch {
-                    // ignore helper replacement cleanup errors
-                }
+                detachCurrentAnimation(targetMesh);
                 await ensureAmmo();
                 if (disposed) {
                     return;
@@ -501,21 +748,21 @@ function App() {
             currentAnimationDurationRef.current = 0;
             forceProjectionRefreshRef.current = true;
 
-            try {
-                mmdHelper.remove(targetMesh);
-            } catch {
-                // ignore helper cleanup errors during animation reload
+                detachCurrentAnimation(targetMesh);
+
+            const selectedAnimationOption = getSelectedAnimationOption();
+            if (!selectedAnimationOption) {
+                resetMeshPose(targetMesh);
+                return;
             }
 
             if (selectedAnimationRef.current === INITIAL_POSE_ANIMATION_VALUE) {
-                targetMesh.pose();
-                targetMesh.updateMatrixWorld(true);
-                modelRef.current?.updateMatrixWorld(true);
+                resetMeshPose(targetMesh);
                 return;
             }
 
             loader.loadAnimation(
-                `${import.meta.env.BASE_URL}models/vmd/${encodeURIComponent(selectedAnimationRef.current)}`,
+                selectedAnimationOption.url,
                 targetMesh,
                 (animation) => {
                     if (disposed || currentToken !== animationLoadToken) {
@@ -584,8 +831,8 @@ function App() {
         stepForwardSingleFrameRef.current = () => stepAnimationByFrames(1);
         stepForwardStrideFramesRef.current = () => stepAnimationByFrames(frameStrideRef.current);
 
-        const applySegmentation = (targetModel: THREE.Object3D) => {
-            const segmentation = splitModelParts(targetModel, 'Corin');
+        const applySegmentation = (targetModel: THREE.Object3D, modelName: string) => {
+            const segmentation = splitModelParts(targetModel, modelName);
             leafMaterialMapRef.current = segmentation.leafMaterialMap;
             projectionPartsRef.current = segmentation.projectionParts;
             projectionMaskStateRef.current = createProjectionMaskState(
@@ -604,14 +851,14 @@ function App() {
             void tryAttachMmdAnimation();
         };
 
-        const scheduleSegmentation = (targetModel: THREE.Object3D) => {
+        const scheduleSegmentation = (targetModel: THREE.Object3D, modelName: string) => {
             const attempt = () => {
                 if (disposed) {
                     return;
                 }
 
                 if (areModelTexturesReady(targetModel)) {
-                    applySegmentation(targetModel);
+                    applySegmentation(targetModel, modelName);
                     return;
                 }
 
@@ -621,10 +868,28 @@ function App() {
             attempt();
         };
 
-        loader.load(
-            `${import.meta.env.BASE_URL}models/Corin/Corin.pmx`,
-            (loadedModel: THREE.Object3D) => {
+        const loadSelectedModel = () => {
+            const selectedModelOption = getSelectedModelOption();
+            modelLoadToken += 1;
+            const currentToken = modelLoadToken;
+            resetLoadedModelState();
+
+            if (!selectedModelOption) {
+                return;
+            }
+
+            const modelManager = new THREE.LoadingManager();
+            modelManager.setURLModifier((url) => resolveModelResourceUrl(url, selectedModelOption.resourceUrls));
+            const modelLoader = new MMDLoader(modelManager);
+
+            modelLoader.load(
+                selectedModelOption.url,
+                (loadedModel: THREE.Object3D) => {
                 if (disposed) {
+                    return;
+                }
+                if (currentToken !== modelLoadToken) {
+                    disposeObject(loadedModel);
                     return;
                 }
 
@@ -639,7 +904,7 @@ function App() {
                 currentModel.position.y += size.y * 0.5;
 
                 scene.add(currentModel);
-                scheduleSegmentation(currentModel);
+                scheduleSegmentation(currentModel, selectedModelOption.label);
                 controls.target.set(0, size.y * 0.45, 0);
                 camera.position.set(size.x * 0.7, size.y * 0.75, size.z * 2.6 + 8);
                 controls.update();
@@ -654,9 +919,15 @@ function App() {
             },
             undefined,
             (error: unknown) => {
+                if (currentToken !== modelLoadToken) {
+                    return;
+                }
                 console.error('Failed to load PMX model.', error);
             },
-        );
+            );
+        };
+        reloadModelRef.current = loadSelectedModel;
+        loadSelectedModel();
 
         const onResize = () => {
             const { clientWidth, clientHeight } = mount;
@@ -682,16 +953,6 @@ function App() {
             }
 
             return leafIds[materialIndex] ?? null;
-        };
-
-        const clearDebugOverlay = () => {
-            if (!debugLineOverlay) {
-                return;
-            }
-            scene.remove(debugLineOverlay);
-            debugLineOverlay.geometry.dispose();
-            debugLineOverlay.material.dispose();
-            debugLineOverlay = null;
         };
 
         const logTriangleDebugInfo = (intersection: THREE.Intersection<THREE.Object3D>) => {
@@ -943,10 +1204,18 @@ function App() {
                 parts={parts}
                 selectedPartId={selectedPartId}
                 projectionSettings={projectionSettings}
-                animationOptions={[...VMD_ANIMATION_OPTIONS]}
+                modelOptions={modelOptions.map(({ label, value }) => ({ label, value }))}
+                selectedModel={selectedModel}
+                animationOptions={[
+                    ...(selectedModel ? [{ label: 'Initial Pose', value: INITIAL_POSE_ANIMATION_VALUE }] : []),
+                    ...animationOptions.map(({ label, value }) => ({ label, value })),
+                ]}
                 selectedAnimation={selectedAnimation}
                 isPlaybackPaused={isPlaybackPaused}
                 frameStride={frameStride}
+                onModelChange={setSelectedModel}
+                onAddModelDirectory={handleAddModelDirectory}
+                onAddAnimationFile={handleAddAnimationFile}
                 onAnimationChange={setSelectedAnimation}
                 onTogglePlaybackPaused={() => setIsPlaybackPaused((current) => !current)}
                 onStepBackwardStrideFrames={() => stepBackwardStrideFramesRef.current?.()}
