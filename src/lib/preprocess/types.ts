@@ -1,3 +1,5 @@
+import * as THREE from 'three';
+
 export type PartNode = {
     id: string;
     label: string;
@@ -8,13 +10,13 @@ export type PartNode = {
     children: PartNode[];
 };
 
-type GeometryGroup = {
+export type GeometryGroup = {
     start: number;
     count: number;
     materialIndex: number;
 };
 
-type TriangleRecord = {
+export type TriangleRecord = {
     id: string;
     vertexIndices: [number, number, number];
     vertexPositionKeys: [string, string, string];
@@ -22,14 +24,14 @@ type TriangleRecord = {
     colorLabel: string;
 };
 
-type TriangleAdjacencyEdge = {
+export type TriangleAdjacencyEdge = {
     leftIndex: number;
     rightIndex: number;
     diff: number;
     bucket: number;
 };
 
-type TriangleCluster = {
+export type TriangleCluster = {
     id: number;
     triangles: TriangleRecord[];
     centroid: [number, number, number];

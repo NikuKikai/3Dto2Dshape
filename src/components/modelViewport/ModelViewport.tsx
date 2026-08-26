@@ -276,7 +276,8 @@ function ModelViewport(
             debugLineOverlay.traverse((child) => {
                 if (child instanceof THREE.LineSegments) {
                     child.geometry.dispose();
-                    child.material.dispose();
+                    const materials = Array.isArray(child.material) ? child.material : [child.material];
+                    materials.forEach((material) => material.dispose());
                 }
             });
             debugLineOverlay = null;
@@ -294,7 +295,8 @@ function ModelViewport(
                 }
                 scene.remove(line);
                 line.geometry.dispose();
-                line.material.dispose();
+                const materials = Array.isArray(line.material) ? line.material : [line.material];
+                materials.forEach((material) => material.dispose());
             });
             selectedWireframe = null;
             otherWireframe = null;
@@ -587,7 +589,7 @@ function ModelViewport(
             loader.loadAnimation(
                 selectedAnimationOption.url,
                 targetMesh,
-                (animation) => {
+                (animation: THREE.AnimationClip) => {
                     if (disposed || currentToken !== animationLoadToken) {
                         return;
                     }

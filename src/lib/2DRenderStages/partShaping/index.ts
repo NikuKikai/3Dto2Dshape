@@ -98,12 +98,13 @@ export const shapeProjectedParts = async (
         label: 'part-shaping',
         values: {
             'Step 5.1 CPU: prepare rasterized part data': prepareMs,
-            'Step 5.2 CPU: prepare shared-chain constraints': buildSharedChainsMs,
-            'Step 5.3 CPU: extract contour loops': extractLoopsMs,
-            'Step 5.4 CPU: simplify constrained loops': simplifyLoopsMs,
-            'Step 5.5 CPU: apply motion drag': motionDragMs,
-            'Step 5.6 CPU: assemble renderable part shapes': finalizeShapeMs,
-            'Total: part shaping': buildTotalMs + prepareMs,
+            'Step 5.2 CPU/GPU: rasterize part masks and depth atlas': rasterMs,
+            'Step 5.3 CPU: prepare shared-chain constraints': buildSharedChainsMs,
+            'Step 5.4 CPU: extract contour loops': extractLoopsMs,
+            'Step 5.5 CPU: simplify constrained loops': simplifyLoopsMs,
+            'Step 5.6 CPU: apply motion drag': motionDragMs,
+            'Step 5.7 CPU: assemble renderable part shapes': finalizeShapeMs,
+            'Total: part shaping': buildTotalMs + rasterMs + prepareMs,
         },
     });
 

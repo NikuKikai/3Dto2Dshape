@@ -52,6 +52,9 @@ const GPUBufferUsageUniform = 0x0040;
 const GPUBufferUsageVertex = 0x0020;
 const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageStorage = 0x0080;
+const GPUShaderStageVertex = 0x1;
+const GPUShaderStageFragment = 0x2;
+const GPUTextureUsageRenderAttachment = 0x0010;
 const EDGE_COLOR: [number, number, number, number] = [16 / 255, 16 / 255, 16 / 255, 1];
 const hexToRgba = (hex: string, alpha: number): [number, number, number, number] => {
     const normalized = hex.startsWith('#') ? hex.slice(1) : hex;
@@ -623,27 +626,27 @@ fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
             entries: [
                 {
                     binding: 0,
-                    visibility: GPUShaderStage.FRAGMENT,
+                    visibility: GPUShaderStageFragment,
                     buffer: { type: 'read-only-storage' },
                 },
                 {
                     binding: 1,
-                    visibility: GPUShaderStage.FRAGMENT,
+                    visibility: GPUShaderStageFragment,
                     buffer: { type: 'read-only-storage' },
                 },
                 {
                     binding: 2,
-                    visibility: GPUShaderStage.FRAGMENT,
+                    visibility: GPUShaderStageFragment,
                     texture: { sampleType: 'unfilterable-float' },
                 },
                 {
                     binding: 3,
-                    visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                    visibility: GPUShaderStageVertex | GPUShaderStageFragment,
                     buffer: { type: 'uniform' },
                 },
                 {
                     binding: 4,
-                    visibility: GPUShaderStage.FRAGMENT,
+                    visibility: GPUShaderStageFragment,
                     texture: { sampleType: 'unfilterable-float' },
                 },
             ],
@@ -710,7 +713,7 @@ fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
         this.depthTexture = device.createTexture({
             size: { width, height },
             format: 'depth24plus',
-            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            usage: GPUTextureUsageRenderAttachment,
         });
         this.depthTextureWidth = width;
         this.depthTextureHeight = height;

@@ -27,23 +27,6 @@ const colorLabelFromColor = (color: THREE.Color) =>
         ),
     );
 
-const getPositionKey = (
-    positionAttribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
-    vertexIndex: number,
-) => {
-    const x = Math.round(positionAttribute.getX(vertexIndex) / POSITION_KEY_EPSILON);
-    const y = Math.round(positionAttribute.getY(vertexIndex) / POSITION_KEY_EPSILON);
-    const z = Math.round(positionAttribute.getZ(vertexIndex) / POSITION_KEY_EPSILON);
-    return `${x},${y},${z}`;
-};
-
-const colorDistance = (left: [number, number, number], right: [number, number, number]) => {
-    const dr = left[0] - right[0];
-    const dg = left[1] - right[1];
-    const db = left[2] - right[2];
-    return Math.sqrt(dr * dr + dg * dg + db * db);
-};
-
 const averageRgb = (samples: Array<[number, number, number]>): [number, number, number] => {
     if (samples.length === 0) {
         return [255, 255, 255];
@@ -66,9 +49,6 @@ const averageRgb = (samples: Array<[number, number, number]>): [number, number, 
 };
 
 const rgbToHex = (rgb: [number, number, number]) => colorLabelFromKey(colorKeyFromRgb(...rgb));
-
-const getOrderedEdgeKey = (left: string, right: string) =>
-    left < right ? `${left}|${right}` : `${right}|${left}`;
 
 const getTriangleSampleUvs = (
     uvAttribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
@@ -157,41 +137,6 @@ const getTextureDebugInfo = (texture: THREE.Texture | null | undefined) => {
         imageWidth: null,
         imageHeight: null,
     };
-};
-
-const getGeometryGroups = (geometry: THREE.BufferGeometry, materialCount: number): GeometryGroup[] => {
-    if (geometry.groups.length > 0) {
-        return geometry.groups
-            .filter((group) => group.materialIndex !== undefined && group.materialIndex >= 0)
-            .map((group) => ({
-                start: group.start,
-                count: group.count,
-                materialIndex: group.materialIndex as number,
-            }));
-    }
-
-    const fallbackCount = geometry.index ? geometry.index.count : geometry.getAttribute('position').count;
-    return materialCount > 0
-        ? [
-            {
-                start: 0,
-                count: fallbackCount,
-                materialIndex: 0,
-            },
-        ]
-        : [];
-};
-
-const ensureIndexedGeometry = (geometry: THREE.BufferGeometry) => {
-    if (geometry.index) {
-        return geometry;
-    }
-
-    const indexedGeometry = geometry.clone();
-    const position = geometry.getAttribute('position');
-    const indices = Array.from({ length: position.count }, (_, index) => index);
-    indexedGeometry.setIndex(indices);
-    return indexedGeometry;
 };
 
 const getTexturePixelReader = (texture: THREE.Texture | null | undefined) => {

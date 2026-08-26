@@ -1,5 +1,4 @@
 import type { ProjectionPartSource, ProjectionSharedChain } from '../../preprocess';
-import type { Point2D } from '../../2DRenderShared/types';
 import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
 import type { GpuMeshProjection, PartProjectionBounds } from '../meshProjection';
@@ -8,7 +7,6 @@ type GPUBufferLike = any;
 type GPUDeviceLike = any;
 type GPURenderPipelineLike = any;
 type GPUComputePipelineLike = any;
-type GPUBindGroupLike = any;
 type GPUTextureLike = any;
 
 export type GpuRasterizedPartData = {

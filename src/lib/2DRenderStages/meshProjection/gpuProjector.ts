@@ -5,21 +5,22 @@ import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
 
 type MeshLike = THREE.Mesh | THREE.SkinnedMesh;
+type Float32ArrayLikeBuffer = Float32Array<ArrayBufferLike>;
 
 type MeshSnapshot = {
     mesh: MeshLike;
-    positions: Float32Array;
-    matrixWorld: Float32Array;
-    bindMatrix: Float32Array;
-    bindMatrixInverse: Float32Array;
-    boneMatrices: Float32Array;
+    positions: Float32ArrayLikeBuffer;
+    matrixWorld: Float32ArrayLikeBuffer;
+    bindMatrix: Float32ArrayLikeBuffer;
+    bindMatrixInverse: Float32ArrayLikeBuffer;
+    boneMatrices: Float32ArrayLikeBuffer;
 };
 
 type GpuRequest = {
     frameId: number;
     viewportWidth: number;
     viewportHeight: number;
-    viewProjectionMatrix: Float32Array;
+    viewProjectionMatrix: Float32ArrayLikeBuffer;
     meshSnapshots: MeshSnapshot[];
     parts: ProjectionPartSource[];
     snapshotMs: number;
@@ -109,22 +110,6 @@ const toVec4FloatArray = (
     return data;
 };
 
-const toVec4UintArray = (
-    attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
-) => {
-    const data = new Uint32Array(attribute.count * 4);
-    for (let index = 0; index < attribute.count; index += 1) {
-        const offset = index * 4;
-        data[offset] = attribute.getX(index);
-        data[offset + 1] = attribute.itemSize > 1 ? attribute.getY(index) : 0;
-        data[offset + 2] = attribute.itemSize > 2 ? attribute.getZ(index) : 0;
-        data[offset + 3] = attribute.itemSize > 3 ? attribute.getW(index) : 0;
-    }
-    return data;
-};
-
-const createZeroVec4UintArray = (vertexCount: number) => new Uint32Array(vertexCount * 4);
-const createZeroVec4FloatArray = (vertexCount: number) => new Float32Array(vertexCount * 4);
 const toSkinnedLocalPositions = (mesh: MeshLike) => {
     const positionAttribute = mesh.geometry.getAttribute('position');
     const positions = new Float32Array(positionAttribute.count * 4);
@@ -198,15 +183,14 @@ class WebGpuProjectionPipeline {
         );
 
         const snapshotStart = performance.now();
-        const meshSnapshots = meshes
-            .map((mesh) => {
+        const meshSnapshots = meshes.reduce<MeshSnapshot[]>((snapshots, mesh) => {
                 const partLeafIds = (
                     mesh.userData as {
                         partLeafIdByMaterialIndex?: string[];
                     }
                 ).partLeafIdByMaterialIndex;
                 if (!partLeafIds || partLeafIds.length === 0) {
-                    return null;
+                    return snapshots;
                 }
 
                 mesh.updateWorldMatrix(true, false);
@@ -224,23 +208,19 @@ class WebGpuProjectionPipeline {
 
                 if (mesh instanceof THREE.SkinnedMesh) {
                     mesh.skeleton.update();
-                    boneMatrices = new Float32Array(mesh.skeleton.boneMatrices);
+                    boneMatrices = new Float32Array(mesh.skeleton.boneMatrices ?? boneMatrices);
                 }
 
-                if (partLeafIds.length === 0) {
-                    return null;
-                }
-
-                return {
+                snapshots.push({
                     mesh,
                     positions: toSkinnedLocalPositions(mesh),
                     matrixWorld: new Float32Array(flattenMatrix4(mesh.matrixWorld)),
                     bindMatrix: new Float32Array(flattenMatrix4(bindMatrix)),
                     bindMatrixInverse: new Float32Array(flattenMatrix4(bindMatrixInverse)),
                     boneMatrices,
-                } satisfies MeshSnapshot;
-            })
-            .filter((snapshot): snapshot is MeshSnapshot => snapshot !== null);
+                });
+                return snapshots;
+            }, []);
         const snapshotMs = performance.now() - snapshotStart;
 
         if (meshSnapshots.length === 0) {
@@ -666,7 +646,10 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             return null;
         }
 
-        const currentVersion = geometry.version;
+        const currentVersion =
+            (geometry as THREE.BufferGeometry & { version?: number }).version ??
+            (positionAttribute as THREE.BufferAttribute & { version?: number }).version ??
+            0;
         const existing = this.resourcesByMesh.get(snapshot.mesh);
         if (existing && existing.version === currentVersion) {
             return existing;
@@ -899,31 +882,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         }
     }
 
-    private unpackProjectionCache(
-        data: Float32Array,
-        vertexCount: number,
-        viewportWidth: number,
-        viewportHeight: number,
-    ): MeshProjectionCache {
-        const screenX = new Float32Array(vertexCount);
-        const screenY = new Float32Array(vertexCount);
-        const depth = new Float32Array(vertexCount);
-
-        for (let vertexIndex = 0; vertexIndex < vertexCount; vertexIndex += 1) {
-            const offset = vertexIndex * FLOATS_PER_PROJECTED_VERTEX;
-            screenX[vertexIndex] = data[offset];
-            screenY[vertexIndex] = data[offset + 1];
-            depth[vertexIndex] = data[offset + 2];
-        }
-
-        return {
-            width: viewportWidth,
-            height: viewportHeight,
-            screenX,
-            screenY,
-            depth,
-        };
-    }
 }
 
 let pipeline: WebGpuProjectionPipeline | null = null;

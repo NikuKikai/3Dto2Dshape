@@ -6,7 +6,6 @@ import { getSharedWebGpuContext } from '../../webgpuShared';
 import type { GpuMeshProjection, PartProjectionBounds, ProjectionFrameResult } from './gpuProjector';
 
 type MeshLike = THREE.Mesh | THREE.SkinnedMesh;
-type GPUBufferLike = any;
 type GPUDeviceLike = any;
 
 const FLOATS_PER_PROJECTED_VERTEX = 3;
