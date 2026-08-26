@@ -54,8 +54,10 @@ const sampleMotion = (
     offsetX: number,
     offsetY: number,
 ) => {
-    const localX = clamp(Math.floor(point.x - offsetX), 0, width - 1);
-    const localY = clamp(Math.floor(point.y - offsetY), 0, height - 1);
+    const sampleX = clamp(point.x, offsetX, offsetX + width - 1);
+    const sampleY = clamp(point.y, offsetY, offsetY + height - 1);
+    const localX = Math.floor(sampleX - offsetX);
+    const localY = Math.floor(sampleY - offsetY);
     const offset = (localY * width + localX) * 2;
     return {
         x: motion[offset],
@@ -80,7 +82,8 @@ export const applyMotionDragToLoops = (
     return loops.map((loop) => {
         const center = getLoopCenter(loop);
         return loop.map((point) => {
-            if (isConstraintPoint(point, constraintMask, width, height, offsetX, offsetY)) {
+            const constrained = isConstraintPoint(point, constraintMask, width, height, offsetX, offsetY);
+            if (constrained) {
                 return point;
             }
 
@@ -99,9 +102,11 @@ export const applyMotionDragToLoops = (
                 return point;
             }
 
+            const dragUnit = { x: dragX / dragLength, y: dragY / dragLength };
+            const sideUnit = { x: shapeX / shapeLength, y: shapeY / shapeLength };
             const dot =
-                (dragX / dragLength) * (shapeX / shapeLength) +
-                (dragY / dragLength) * (shapeY / shapeLength);
+                dragUnit.x * sideUnit.x +
+                dragUnit.y * sideUnit.y;
             if (dot <= settings.motionDragDotThreshold) {
                 return point;
             }

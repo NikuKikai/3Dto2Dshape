@@ -32,11 +32,9 @@ type PreparedShape = {
         atlasWidth: number;
         atlasHeight: number;
     };
-    orientedBounds: ProjectedPartShape['orientedBounds'];
     loopRanges: Uint32Array;
     loopPoints: Float32Array;
     sharedLineVertices: Float32Array;
-    sharedChainColor: [number, number, number, number];
 };
 
 type ShapeGpuResource = {
@@ -55,7 +53,6 @@ const GPUBufferUsageVertex = 0x0020;
 const GPUBufferUsageCopyDst = 0x0008;
 const GPUBufferUsageStorage = 0x0080;
 const EDGE_COLOR: [number, number, number, number] = [16 / 255, 16 / 255, 16 / 255, 1];
-
 const hexToRgba = (hex: string, alpha: number): [number, number, number, number] => {
     const normalized = hex.startsWith('#') ? hex.slice(1) : hex;
     return [
@@ -207,11 +204,9 @@ const buildPreparedShape = (
         bounds,
         rasterBounds: shape.rasterBounds,
         atlasRegion: shape.atlasRegion,
-        orientedBounds: shape.orientedBounds,
         loopRanges: flattenedLoops.loopRanges,
         loopPoints: flattenedLoops.loopPoints,
         sharedLineVertices: buildSharedLineVertices(shape, Math.max(1.5, settings.strokeWidth * 1.5)),
-        sharedChainColor: hexToRgba(shape.sharedChainColor, 1),
     };
 };
 
@@ -304,6 +299,9 @@ export class GpuOverlayComposer {
             renderPass.draw(resource.vertexCount);
         });
         resources.forEach((resource) => {
+            if (!settings.showSharedChains) {
+                return;
+            }
             if (!resource.sharedLineVertexBuffer || resource.sharedLineVertexCount === 0) {
                 return;
             }
@@ -312,7 +310,6 @@ export class GpuOverlayComposer {
             renderPass.setVertexBuffer(0, resource.sharedLineVertexBuffer);
             renderPass.draw(resource.sharedLineVertexCount);
         });
-
         renderPass.end();
         const encodeMs = performance.now() - encodeStart;
 
@@ -434,11 +431,9 @@ struct Uniforms {
     viewportStroke: vec4<f32>,
     rasterBounds: vec4<f32>,
     atlasRegion: vec4<f32>,
-    obbCenterExtents: vec4<f32>,
-    obbAxisXy: vec4<f32>,
     color: vec4<f32>,
     edgeColor: vec4<f32>,
-    sharedColor: vec4<f32>,
+    debugFlags: vec4<f32>,
 }
 
 struct VertexInput {
@@ -459,6 +454,7 @@ struct FragmentOutput {
 @group(0) @binding(1) var<storage, read> loopPoints: array<vec2<f32>>;
 @group(0) @binding(2) var depthAtlasTexture: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> uniforms: Uniforms;
+@group(0) @binding(4) var motionAtlasTexture: texture_2d<f32>;
 
 fn clampPixel(x: i32, lower: i32, upper: i32) -> i32 {
     return max(lower, min(upper, x));
@@ -487,6 +483,31 @@ fn screenToAtlasCoord(screenPosition: vec2<f32>) -> vec2<i32> {
 
 fn sampleDepthAtScreen(screenPosition: vec2<f32>) -> f32 {
     return textureLoad(depthAtlasTexture, screenToAtlasCoord(screenPosition), 0).r;
+}
+
+fn sampleMotionAtScreen(screenPosition: vec2<f32>) -> vec2<f32> {
+    return textureLoad(motionAtlasTexture, screenToAtlasCoord(screenPosition), 0).rg;
+}
+
+fn hueToRgb(hue: f32) -> vec3<f32> {
+    let h = fract(hue);
+    let r = abs(h * 6.0 - 3.0) - 1.0;
+    let g = 2.0 - abs(h * 6.0 - 2.0);
+    let b = 2.0 - abs(h * 6.0 - 4.0);
+    return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn motionToDebugColor(screenPosition: vec2<f32>) -> vec4<f32> {
+    let motion = sampleMotionAtScreen(screenPosition);
+    let motionLength = length(motion);
+    if (motionLength < 0.001) {
+        return vec4<f32>(0.0);
+    }
+
+    let hue = atan2(motion.y, motion.x) / 6.28318530718 + 0.5;
+    let rgb = hueToRgb(hue);
+    let alpha = clamp(motionLength / 36.0, 0.08, 0.38);
+    return vec4<f32>(rgb, alpha);
 }
 
 fn isInsideShape(screenPosition: vec2<f32>) -> bool {
@@ -554,59 +575,20 @@ fn isBoundary(screenPosition: vec2<f32>) -> bool {
 }
 
 fn sampleDepthNdc(screenPosition: vec2<f32>) -> f32 {
-    let rawLocalX = screenPosition.x - uniforms.rasterBounds.x;
-    let rawLocalY = screenPosition.y - uniforms.rasterBounds.y;
-    var sampleScreen = screenPosition;
-
-    if (
-        rawLocalX < 0.0 ||
-        rawLocalY < 0.0 ||
-        rawLocalX >= uniforms.rasterBounds.z ||
-        rawLocalY >= uniforms.rasterBounds.w
-    ) {
-        let center = uniforms.obbCenterExtents.xy;
-        let extents = uniforms.obbCenterExtents.zw;
-        let axisX = uniforms.obbAxisXy.xy;
-        let axisY = uniforms.obbAxisXy.zw;
-        let delta = screenPosition - center;
-        let localObb = vec2<f32>(dot(delta, axisX), dot(delta, axisY));
-        let scale = max(
-            abs(localObb.x) / max(extents.x, 0.5),
-            abs(localObb.y) / max(extents.y, 0.5),
-        );
-        if (scale > 1.0) {
-            let boundaryLocal = localObb / scale;
-            sampleScreen =
-                center +
-                axisX * boundaryLocal.x +
-                axisY * boundaryLocal.y;
-        }
-    }
-
-    let depth = sampleDepthAtScreen(sampleScreen);
+    let depth = sampleDepthAtScreen(screenPosition);
     if (depth < 1e19) {
         return depth;
     }
 
-    let center = uniforms.obbCenterExtents.xy;
-    let extents = uniforms.obbCenterExtents.zw;
-    let axisX = uniforms.obbAxisXy.xy;
-    let axisY = uniforms.obbAxisXy.zw;
-    let delta = screenPosition - center;
-    let localObb = vec2<f32>(dot(delta, axisX), dot(delta, axisY));
-    let scale = max(
-        max(
-            abs(localObb.x) / max(extents.x, 0.5),
-            abs(localObb.y) / max(extents.y, 0.5),
-        ),
-        1.0,
+    let center = vec2<f32>(
+        uniforms.rasterBounds.x + uniforms.rasterBounds.z * 0.5,
+        uniforms.rasterBounds.y + uniforms.rasterBounds.w * 0.5,
     );
-    let boundaryLocal = localObb / scale;
-    let boundaryScreen =
-        center +
-        axisX * boundaryLocal.x +
-        axisY * boundaryLocal.y;
-    let searchDirection = center - boundaryScreen;
+    let clampedScreen = vec2<f32>(
+        clamp(screenPosition.x, uniforms.rasterBounds.x, uniforms.rasterBounds.x + uniforms.rasterBounds.z - 1.0),
+        clamp(screenPosition.y, uniforms.rasterBounds.y, uniforms.rasterBounds.y + uniforms.rasterBounds.w - 1.0),
+    );
+    let searchDirection = center - clampedScreen;
     let searchLength = length(searchDirection);
     if (searchLength <= 0.5) {
         return sampleDepthAtScreen(center);
@@ -615,7 +597,7 @@ fn sampleDepthNdc(screenPosition: vec2<f32>) -> f32 {
     let stepCount = max(1, i32(ceil(searchLength)));
     for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
         let t = f32(stepIndex) / f32(stepCount);
-        let queryPoint = boundaryScreen + searchDirection * t;
+        let queryPoint = clampedScreen + searchDirection * t;
         let queryDepth = sampleDepthAtScreen(queryPoint);
         if (queryDepth < 1e19) {
             return queryDepth;
@@ -643,19 +625,22 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
 
     let depthNdc = sampleDepthNdc(input.screenPosition);
     var output: FragmentOutput;
-    output.color = select(
+    let baseColor = select(
         uniforms.color,
         uniforms.edgeColor,
         uniforms.viewportStroke.w > 0.5 && isBoundary(input.screenPosition),
     );
+    let motionColor = motionToDebugColor(input.screenPosition);
+    output.color = select(baseColor, motionColor, uniforms.debugFlags.x > 0.5 && motionColor.a > 0.0);
     output.depth = clamp(depthNdc * 0.5 + 0.5, 0.0, 1.0);
     return output;
 }
 
 @fragment
 fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    return uniforms.sharedColor;
+    return vec4<f32>(1.0, 0.13333334, 0.13333334, 1.0);
 }
+
             `,
         });
 
@@ -680,6 +665,11 @@ fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
                     binding: 3,
                     visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
                     buffer: { type: 'uniform' },
+                },
+                {
+                    binding: 4,
+                    visibility: GPUShaderStage.FRAGMENT,
+                    texture: { sampleType: 'unfilterable-float' },
                 },
             ],
         });
@@ -802,17 +792,12 @@ fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
                 shape.atlasRegion.atlasY,
                 depthAtlas.width,
                 depthAtlas.height,
-                shape.orientedBounds.center.x,
-                shape.orientedBounds.center.y,
-                shape.orientedBounds.extentX,
-                shape.orientedBounds.extentY,
-                shape.orientedBounds.axisX.x,
-                shape.orientedBounds.axisX.y,
-                shape.orientedBounds.axisY.x,
-                shape.orientedBounds.axisY.y,
                 ...shape.color,
                 ...EDGE_COLOR,
-                ...shape.sharedChainColor,
+                settings.motionFieldMode === 'color' ? 1 : 0,
+                0,
+                0,
+                0,
             ]),
             GPUBufferUsageUniform | GPUBufferUsageCopyDst,
         );
@@ -823,6 +808,7 @@ fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
                 { binding: 1, resource: { buffer: loopPointsBuffer } },
                 { binding: 2, resource: depthAtlas.texture.createView() },
                 { binding: 3, resource: { buffer: fillUniformBuffer } },
+                { binding: 4, resource: depthAtlas.motionTexture.createView() },
             ],
         });
 

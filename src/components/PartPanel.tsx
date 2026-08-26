@@ -423,6 +423,30 @@ function PartPanel({
               >
                 Draw Contours
               </button>
+              <button
+                type="button"
+                className={projectionSettings.showSharedChains ? 'part-chip active' : 'part-chip'}
+                onClick={() =>
+                  onProjectionSettingsChange({
+                    ...projectionSettings,
+                    showSharedChains: !projectionSettings.showSharedChains,
+                  })
+                }
+              >
+                Shared Loop
+              </button>
+              <button
+                type="button"
+                className={projectionSettings.motionFieldMode === 'color' ? 'part-chip active' : 'part-chip'}
+                onClick={() =>
+                  onProjectionSettingsChange({
+                    ...projectionSettings,
+                    motionFieldMode: projectionSettings.motionFieldMode === 'color' ? 'off' : 'color',
+                  })
+                }
+              >
+                Motion Color
+              </button>
             </div>
           </div>
         ) : (

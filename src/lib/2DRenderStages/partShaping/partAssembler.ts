@@ -20,6 +20,7 @@ export const buildProjectedPartShapeFromRasterData = (
     const sharedChainsStart = performance.now();
     void part;
     void state;
+    void visibleLeafIds;
     const buildSharedChainsMs = performance.now() - sharedChainsStart;
 
     const extractLoopsStart = performance.now();
@@ -83,7 +84,13 @@ export const buildProjectedPartShapeFromRasterData = (
         depth: rasterData.nearestDepth,
         loops,
         loopSharedRanges,
-        sharedChainColor: visibleLeafIds?.has(part.leafId) ? '#FF2222' : '#FFD400',
+        motionField: {
+            width: rasterData.width,
+            height: rasterData.height,
+            offsetX: rasterData.offsetX,
+            offsetY: rasterData.offsetY,
+            vectors: rasterData.motion,
+        },
         rasterBounds: {
             width: rasterData.width,
             height: rasterData.height,
@@ -96,7 +103,6 @@ export const buildProjectedPartShapeFromRasterData = (
             atlasWidth: rasterData.atlasWidth,
             atlasHeight: rasterData.atlasHeight,
         },
-        orientedBounds: rasterData.orientedBounds,
     } satisfies ProjectedPartShape;
     const finalizeShapeMs = performance.now() - finalizeShapeStart;
 

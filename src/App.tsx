@@ -37,6 +37,8 @@ function App() {
         simplifyEpsilon: 4,
         strokeWidth: 1.25,
         showContours: true,
+        showSharedChains: true,
+        motionFieldMode: 'off',
         opacity: 1,
         minTriangleCount: 40,
         motionDragStrength: 1.0,

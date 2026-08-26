@@ -1,5 +1,4 @@
 import type { ProjectionPartSource, ProjectionSharedChain } from '../../preprocess';
-import { computeOrientedBounds2D, type OrientedBounds2D } from '../../orientedBounds';
 import type { Point2D } from '../../2DRenderShared/types';
 import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
@@ -17,6 +16,7 @@ export type GpuRasterizedPartData = {
     coverageCount: Uint16Array;
     sharedChainMask: Uint8Array;
     motion: Float32Array;
+    motionValid: Uint8Array;
     nearestDepth: number;
     width: number;
     height: number;
@@ -26,11 +26,11 @@ export type GpuRasterizedPartData = {
     atlasY: number;
     atlasWidth: number;
     atlasHeight: number;
-    orientedBounds: OrientedBounds2D;
 };
 
 export type GpuDepthAtlasState = {
     texture: GPUTextureLike;
+    motionTexture: GPUTextureLike;
     width: number;
     height: number;
 };
@@ -57,13 +57,11 @@ type PreparedRequest = RasterizeRequest & {
     nearestDepth: number;
     triangleVertexIndices: Uint32Array;
     sharedChainLineIndices: Uint32Array;
-    orientedBounds: OrientedBounds2D;
 };
 
 type PartStaticRasterData = {
     uniqueVertexIndices: number[];
     triangleVertexIndices: number[];
-    orientedBoundsPoints: Array<{ x: number; y: number }>;
 };
 
 type TimestampProfiler = {
@@ -141,7 +139,6 @@ const getPartStaticRasterData = (part: ProjectionPartSource) => {
     cached = {
         uniqueVertexIndices: [...uniqueVertexSet],
         triangleVertexIndices,
-        orientedBoundsPoints: Array.from({ length: uniqueVertexSet.size }, () => ({ x: 0, y: 0 })),
     };
     partStaticRasterDataCache.set(part, cached);
     return cached;
@@ -407,14 +404,14 @@ class GpuPartRasterizer {
                     request.bounds.height,
                     request.atlasX,
                     request.atlasY,
-                    request.orientedBounds.center.x,
-                    request.orientedBounds.center.y,
-                    request.orientedBounds.axisX.x,
-                    request.orientedBounds.axisX.y,
-                    request.orientedBounds.axisY.x,
-                    request.orientedBounds.axisY.y,
-                    request.orientedBounds.extentX,
-                    request.orientedBounds.extentY,
+                    request.bounds.offsetX + request.bounds.width * 0.5,
+                    request.bounds.offsetY + request.bounds.height * 0.5,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
                     0,
                     0,
                 ]),
@@ -835,7 +832,7 @@ fn main(input: VertexInput) -> VertexOutput {
                         code: `
 @fragment
 fn main(@location(0) motion: vec2<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(motion, 0.0, 0.0);
+    return vec4<f32>(motion, 1.0, 0.0);
 }
                         `,
                     }),
@@ -901,14 +898,35 @@ fn sampleRawMotion(atlasCoord: vec2<i32>) -> vec2<f32> {
     return textureLoad(rawMotionAtlas, atlasCoord, 0).rg;
 }
 
-fn isInsideObb(samplePoint: vec2<f32>) -> bool {
-    let center = vec2<f32>(uniforms.centerX, uniforms.centerY);
-    let axisX = vec2<f32>(uniforms.axisXx, uniforms.axisXy);
-    let axisY = vec2<f32>(uniforms.axisYx, uniforms.axisYy);
-    let delta = samplePoint - center;
-    let localX = dot(delta, axisX);
-    let localY = dot(delta, axisY);
-    return abs(localX) <= uniforms.extentX && abs(localY) <= uniforms.extentY;
+fn isRawMotionValid(atlasCoord: vec2<i32>) -> bool {
+    return textureLoad(rawMotionAtlas, atlasCoord, 0).b > 0.5;
+}
+
+fn searchNearbyRawMotion(samplePoint: vec2<f32>) -> vec3<f32> {
+    let baseCoord = screenToAtlasCoord(samplePoint);
+    if (isRawMotionValid(baseCoord)) {
+        return vec3<f32>(sampleRawMotion(baseCoord), 1.0);
+    }
+
+    for (var radius = 1; radius <= 4; radius += 1) {
+        for (var y = -radius; y <= radius; y += 1) {
+            for (var x = -radius; x <= radius; x += 1) {
+                if (abs(x) != radius && abs(y) != radius) {
+                    continue;
+                }
+
+                let queryCoord = vec2<i32>(
+                    clampPixel(baseCoord.x + x, i32(uniforms.atlasX), i32(uniforms.atlasX + uniforms.width) - 1),
+                    clampPixel(baseCoord.y + y, i32(uniforms.atlasY), i32(uniforms.atlasY + uniforms.height) - 1),
+                );
+                if (isRawMotionValid(queryCoord)) {
+                    return vec3<f32>(sampleRawMotion(queryCoord), 1.0);
+                }
+            }
+        }
+    }
+
+    return vec3<f32>(0.0, 0.0, 0.0);
 }
 
 fn screenToAtlasCoord(samplePoint: vec2<f32>) -> vec2<i32> {
@@ -947,26 +965,30 @@ fn searchTowardCenter(samplePoint: vec2<f32>) -> f32 {
     return 1e20;
 }
 
-fn searchMotionTowardCenter(samplePoint: vec2<f32>) -> vec2<f32> {
+fn searchMotionTowardCenter(samplePoint: vec2<f32>) -> vec3<f32> {
+    let nearbyMotion = searchNearbyRawMotion(samplePoint);
+    if (nearbyMotion.z > 0.5) {
+        return nearbyMotion;
+    }
+
     let center = vec2<f32>(uniforms.centerX, uniforms.centerY);
     let direction = center - samplePoint;
     let lengthToCenter = length(direction);
     if (lengthToCenter <= 0.5) {
-        let centerCoord = screenToAtlasCoord(center);
-        return select(vec2<f32>(0.0, 0.0), sampleRawMotion(centerCoord), isValid(centerCoord));
+        return searchNearbyRawMotion(center);
     }
 
     let stepCount = max(1, i32(ceil(lengthToCenter)));
     for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
         let t = f32(stepIndex) / f32(stepCount);
         let queryPoint = samplePoint + direction * t;
-        let queryCoord = screenToAtlasCoord(queryPoint);
-        if (isValid(queryCoord)) {
-            return sampleRawMotion(queryCoord);
+        let queryMotion = searchNearbyRawMotion(queryPoint);
+        if (queryMotion.z > 0.5) {
+            return queryMotion;
         }
     }
 
-    return vec2<f32>(0.0, 0.0);
+    return vec3<f32>(0.0, 0.0, 0.0);
 }
 
 @compute @workgroup_size(${WORKGROUP_SIZE}, ${WORKGROUP_SIZE}, 1)
@@ -978,7 +1000,9 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     let atlasCoord = vec2<i32>(i32(uniforms.atlasX) + i32(globalId.x), i32(uniforms.atlasY) + i32(globalId.y));
     if (isValid(atlasCoord)) {
         textureStore(completedDepthAtlas, atlasCoord, vec4<f32>(sampleRawDepth(atlasCoord), 0.0, 0.0, 0.0));
-        textureStore(completedMotionAtlas, atlasCoord, vec4<f32>(sampleRawMotion(atlasCoord), 0.0, 0.0));
+    }
+    if (isRawMotionValid(atlasCoord)) {
+        textureStore(completedMotionAtlas, atlasCoord, vec4<f32>(sampleRawMotion(atlasCoord), 1.0, 0.0));
         return;
     }
 
@@ -986,19 +1010,17 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         uniforms.offsetX + f32(globalId.x) + 0.5,
         uniforms.offsetY + f32(globalId.y) + 0.5
     );
-    if (!isInsideObb(samplePoint)) {
-        textureStore(completedDepthAtlas, atlasCoord, vec4<f32>(1e20, 0.0, 0.0, 0.0));
-        textureStore(completedMotionAtlas, atlasCoord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
-        return;
-    }
-
     let completedMotion = searchMotionTowardCenter(samplePoint);
     textureStore(
         completedDepthAtlas,
         atlasCoord,
         vec4<f32>(searchTowardCenter(samplePoint), 0.0, 0.0, 0.0),
     );
-    textureStore(completedMotionAtlas, atlasCoord, vec4<f32>(completedMotion, 0.0, 0.0));
+    textureStore(
+        completedMotionAtlas,
+        atlasCoord,
+        vec4<f32>(completedMotion.xy, completedMotion.z, 0.0),
+    );
 }
                     `,
                     }),
@@ -1095,11 +1117,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                 return;
             }
 
-            const orientedBounds = this.computeOrientedBoundsFromPartBounds(request.partBounds);
-            if (!orientedBounds) {
-                return;
-            }
-
             if (cursorX > 0 && cursorX + bounds.width > atlasMaxWidth) {
                 cursorX = 0;
                 cursorY += rowHeight + ATLAS_PADDING;
@@ -1118,7 +1135,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                     request.part,
                     request.sharedChains,
                 ),
-                orientedBounds,
             });
 
             cursorX += bounds.width + ATLAS_PADDING;
@@ -1170,15 +1186,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         return { width, height, offsetX, offsetY } satisfies PartBounds;
     }
 
-    private computeOrientedBoundsFromPartBounds(partBounds: PartProjectionBounds) {
-        return computeOrientedBounds2D([
-            { x: partBounds.minX, y: partBounds.minY },
-            { x: partBounds.maxX, y: partBounds.minY },
-            { x: partBounds.maxX, y: partBounds.maxY },
-            { x: partBounds.minX, y: partBounds.maxY },
-        ]);
-    }
-
     private extractRasterizedData(
         maskPixels: Uint8Array,
         maskBytesPerRow: number,
@@ -1194,6 +1201,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         const coverageCount = new Uint16Array(request.bounds.width * request.bounds.height);
         const sharedChainMask = new Uint8Array(request.bounds.width * request.bounds.height);
         const motion = new Float32Array(request.bounds.width * request.bounds.height * 2);
+        const motionValid = new Uint8Array(request.bounds.width * request.bounds.height);
         const maskWords = new Uint16Array(
             maskPixels.buffer,
             maskPixels.byteOffset,
@@ -1237,6 +1245,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                     motionPixels,
                     (sourceOffset + 1) * Uint16Array.BYTES_PER_ELEMENT,
                 );
+                motionValid[targetRowOffset / 2 + localX] =
+                    readFloat16(motionPixels, (sourceOffset + 2) * Uint16Array.BYTES_PER_ELEMENT) > 0.5 ? 1 : 0;
             }
         }
 
@@ -1245,6 +1255,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             coverageCount,
             sharedChainMask,
             motion,
+            motionValid,
             nearestDepth: request.nearestDepth,
             width: request.bounds.width,
             height: request.bounds.height,
@@ -1254,7 +1265,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             atlasY: request.atlasY,
             atlasWidth,
             atlasHeight,
-            orientedBounds: request.orientedBounds,
         } satisfies GpuRasterizedPartData;
     }
 
@@ -1352,12 +1362,13 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     }
 
     getDepthAtlasState(): GpuDepthAtlasState | null {
-        if (!this.completedDepthTexture) {
+        if (!this.completedDepthTexture || !this.completedMotionTexture) {
             return null;
         }
 
         return {
             texture: this.completedDepthTexture,
+            motionTexture: this.completedMotionTexture,
             width: this.atlasWidth,
             height: this.atlasHeight,
         };

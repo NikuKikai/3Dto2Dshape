@@ -1,5 +1,4 @@
 import type { ProjectionSharedChain } from '../preprocess';
-import type { OrientedBounds2D } from '../orientedBounds';
 
 export type ProjectionOverlaySettings = {
     enabled: boolean;
@@ -7,6 +6,8 @@ export type ProjectionOverlaySettings = {
     simplifyEpsilon: number;
     strokeWidth: number;
     showContours: boolean;
+    showSharedChains: boolean;
+    motionFieldMode: 'off' | 'color';
     opacity: number;
     minTriangleCount: number;
     motionDragStrength: number;
@@ -20,7 +21,13 @@ export type ProjectedPartShape = {
     depth: number;
     loops: Array<Array<{ x: number; y: number }>>;
     loopSharedRanges: number[][];
-    sharedChainColor: string;
+    motionField: {
+        width: number;
+        height: number;
+        offsetX: number;
+        offsetY: number;
+        vectors: Float32Array;
+    };
     rasterBounds: {
         width: number;
         height: number;
@@ -33,7 +40,6 @@ export type ProjectedPartShape = {
         atlasWidth: number;
         atlasHeight: number;
     };
-    orientedBounds: OrientedBounds2D;
 };
 
 export type ProjectionMaskState = {
