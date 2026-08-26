@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import ModelViewport, { type ModelViewportHandle } from './components/modelViewport/ModelViewport';
-import PartPanel from './components/PartPanel';
+import SidePanel from './components/sidePanel/SidePanel';
 import ProjectionOverlay, { type ProjectionOverlayHandle } from './components/ProjectionOverlay';
 import type { PartNode } from './lib/preprocess';
 import type { ProjectionOverlaySettings } from './lib/2DRenderShared/types';
@@ -128,7 +128,7 @@ function App() {
 
     return (
         <div className="app-shell">
-            <PartPanel
+            <SidePanel
                 parts={parts}
                 selectedPartId={selectedPartId}
                 partSelectionMode={partSelectionMode}
@@ -184,4 +184,3 @@ function App() {
 }
 
 export default App;
-
