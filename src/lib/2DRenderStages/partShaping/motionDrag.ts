@@ -4,23 +4,47 @@ const lengthOf = (x: number, y: number) => Math.hypot(x, y);
 
 const clamp = (value: number, lower: number, upper: number) => Math.max(lower, Math.min(upper, value));
 
-const getLoopCenter = (loop: Point2D[]) => {
-    let minX = Number.POSITIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
+const normalize = (x: number, y: number) => {
+    const length = lengthOf(x, y);
+    if (length <= 0.001) {
+        return null;
+    }
+    return { x: x / length, y: y / length };
+};
 
-    loop.forEach((point) => {
-        minX = Math.min(minX, point.x);
-        minY = Math.min(minY, point.y);
-        maxX = Math.max(maxX, point.x);
-        maxY = Math.max(maxY, point.y);
+const getSignedArea = (loop: Point2D[]) => {
+    let area = 0;
+    loop.forEach((point, index) => {
+        const next = loop[(index + 1) % loop.length];
+        area += point.x * next.y - next.x * point.y;
     });
+    return area * 0.5;
+};
 
-    return {
-        x: (minX + maxX) * 0.5,
-        y: (minY + maxY) * 0.5,
-    };
+const getOutwardNormal = (from: Point2D, to: Point2D, signedArea: number) => {
+    const edgeX = to.x - from.x;
+    const edgeY = to.y - from.y;
+    if (signedArea >= 0) {
+        return normalize(edgeY, -edgeX);
+    }
+    return normalize(-edgeY, edgeX);
+};
+
+const getLoopOutwardNormals = (loop: Point2D[]) => {
+    const signedArea = getSignedArea(loop);
+    return loop.map((point, index) => {
+        const previous = loop[(index - 1 + loop.length) % loop.length];
+        const next = loop[(index + 1) % loop.length];
+        const incomingNormal = getOutwardNormal(previous, point, signedArea);
+        const outgoingNormal = getOutwardNormal(point, next, signedArea);
+        const normalX = (incomingNormal?.x ?? 0) + (outgoingNormal?.x ?? 0);
+        const normalY = (incomingNormal?.y ?? 0) + (outgoingNormal?.y ?? 0);
+        const averagedNormal = normalize(normalX, normalY);
+        if (averagedNormal) {
+            return averagedNormal;
+        }
+        return getOutwardNormal(previous, next, signedArea);
+    });
 };
 
 const isConstraintPoint = (
@@ -80,8 +104,8 @@ export const applyMotionDragToLoops = (
     }
 
     return loops.map((loop) => {
-        const center = getLoopCenter(loop);
-        return loop.map((point) => {
+        const outwardNormals = getLoopOutwardNormals(loop);
+        return loop.map((point, pointIndex) => {
             const constrained = isConstraintPoint(point, constraintMask, width, height, offsetX, offsetY);
             if (constrained) {
                 return point;
@@ -95,26 +119,30 @@ export const applyMotionDragToLoops = (
                 return point;
             }
 
-            const shapeX = point.x - center.x;
-            const shapeY = point.y - center.y;
-            const shapeLength = lengthOf(shapeX, shapeY);
-            if (shapeLength <= 0.001) {
+            const sideUnit = outwardNormals[pointIndex];
+            if (!sideUnit) {
                 return point;
             }
 
             const dragUnit = { x: dragX / dragLength, y: dragY / dragLength };
-            const sideUnit = { x: shapeX / shapeLength, y: shapeY / shapeLength };
             const dot =
                 dragUnit.x * sideUnit.x +
                 dragUnit.y * sideUnit.y;
-            if (dot <= settings.motionDragDotThreshold) {
+            if (dot <= settings.motionDragNormalThreshold) {
                 return point;
             }
 
-            const factor = (dot - settings.motionDragDotThreshold) / (1 - settings.motionDragDotThreshold);
+            const directionFactor = clamp(
+                (dot - settings.motionDragNormalThreshold) / (1 - settings.motionDragNormalThreshold),
+                0,
+                1,
+            );
+            const factor =
+                1 * (1 - settings.motionDragNormalInfluence) +
+                directionFactor * settings.motionDragNormalInfluence;
             const dragScale = Math.min(
                 settings.motionDragMaxPixels,
-                dragLength * settings.motionDragStrength * clamp(factor, 0, 1),
+                dragLength * settings.motionDragStrength * factor,
             );
             return {
                 x: point.x + (dragX / dragLength) * dragScale,

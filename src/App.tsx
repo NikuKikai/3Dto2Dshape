@@ -37,12 +37,13 @@ function App() {
         simplifyEpsilon: 4,
         strokeWidth: 1.25,
         showContours: true,
-        showSharedChains: true,
+        showSharedChains: false,
         motionFieldMode: 'off',
         opacity: 1,
         minTriangleCount: 40,
         motionDragStrength: 1.0,
-        motionDragDotThreshold: 0.2,
+        motionDragNormalThreshold: 0.2,
+        motionDragNormalInfluence: 1.0,
         motionDragMaxPixels: 100,
     });
     const [selectedModel, setSelectedModel] = useState<string>(LOCAL_MODEL_OPTIONS[0]?.value ?? '');

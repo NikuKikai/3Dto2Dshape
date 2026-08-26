@@ -11,7 +11,8 @@ export type ProjectionOverlaySettings = {
     opacity: number;
     minTriangleCount: number;
     motionDragStrength: number;
-    motionDragDotThreshold: number;
+    motionDragNormalThreshold: number;
+    motionDragNormalInfluence: number;
     motionDragMaxPixels: number;
 };
 
