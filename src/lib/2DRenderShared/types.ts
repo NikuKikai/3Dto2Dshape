@@ -19,6 +19,8 @@ export type ProjectedPartShape = {
     color: string;
     depth: number;
     loops: Array<Array<{ x: number; y: number }>>;
+    loopSharedRanges: number[][];
+    sharedChainColor: string;
     rasterBounds: {
         width: number;
         height: number;

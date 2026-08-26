@@ -1,9 +1,12 @@
-import {
-    distanceBetweenPoints,
-    distanceToSegment,
-    simplifyOpenPolyline,
-} from '../../2DRenderShared/geometry';
-import type { Point2D, ProjectedSharedChain } from '../../2DRenderShared/types';
+import { simplifyOpenPolyline } from '../../2DRenderShared/geometry';
+import type { Point2D } from '../../2DRenderShared/types';
+
+type SharedRun = {
+    start: number;
+    end: number;
+};
+
+const MIN_SHARED_POINT_COUNT = 3;
 
 const simplifyClosedPolyline = (points: Point2D[], epsilon: number) => {
     if (points.length <= 3 || epsilon <= 0) {
@@ -22,197 +25,149 @@ const getLoopSegment = (loop: Point2D[], startIndex: number, endIndex: number) =
     return [...loop.slice(startIndex), ...loop.slice(0, endIndex + 1)];
 };
 
-export const collectContourAnchorIndices = (
-    loop: Point2D[],
+const touchesConstraintMask = (
+    point: Point2D,
     constraintMask: Uint8Array,
     width: number,
     height: number,
     offsetX: number,
     offsetY: number,
 ) => {
-    const anchors: number[] = [];
-    const isInside = (x: number, y: number) => x >= 0 && x < width && y >= 0 && y < height;
-    const isConstraint = (x: number, y: number) =>
-        isInside(x, y) && constraintMask[y * width + x] === 1;
-    const touchesConstraint = (x: number, y: number) =>
-        isConstraint(x, y) ||
-        isConstraint(x - 1, y) ||
-        isConstraint(x + 1, y) ||
-        isConstraint(x, y - 1) ||
-        isConstraint(x, y + 1);
+    const localX = Math.floor(point.x - offsetX);
+    const localY = Math.floor(point.y - offsetY);
 
-    loop.forEach((point, index) => {
-        const localX = Math.floor(point.x - offsetX);
-        const localY = Math.floor(point.y - offsetY);
-        if (
-            touchesConstraint(localX, localY) ||
-            touchesConstraint(localX - 1, localY) ||
-            touchesConstraint(localX, localY - 1) ||
-            touchesConstraint(localX - 1, localY - 1)
-        ) {
-            anchors.push(index);
-        }
-    });
-
-    if (anchors.length === 0) {
-        return anchors;
-    }
-
-    const deduped = anchors.filter((anchor, index, array) => {
-        if (index === 0) {
-            return true;
-        }
-        return anchor - array[index - 1] > 2;
-    });
-
-    if (deduped.length > 1 && loop.length - deduped[deduped.length - 1] + deduped[0] <= 2) {
-        deduped.shift();
-    }
-
-    return deduped;
-};
-
-const isSegmentConstraintDriven = (
-    segment: Point2D[],
-    constraintMask: Uint8Array,
-    width: number,
-    height: number,
-    offsetX: number,
-    offsetY: number,
-) => {
-    let hits = 0;
-    for (const point of segment) {
-        const localX = Math.floor(point.x - offsetX);
-        const localY = Math.floor(point.y - offsetY);
-        for (let sampleOffsetY = -1; sampleOffsetY <= 1; sampleOffsetY += 1) {
-            for (let sampleOffsetX = -1; sampleOffsetX <= 1; sampleOffsetX += 1) {
-                const x = localX + sampleOffsetX;
-                const y = localY + sampleOffsetY;
-                if (x < 0 || y < 0 || x >= width || y >= height) {
-                    continue;
-                }
-                if (constraintMask[y * width + x] === 1) {
-                    hits += 1;
-                    break;
-                }
+    for (let y = localY - 1; y <= localY + 1; y += 1) {
+        for (let x = localX - 1; x <= localX + 1; x += 1) {
+            if (x < 0 || y < 0 || x >= width || y >= height) {
+                continue;
             }
-            if (hits > 0) {
-                break;
+            if (constraintMask[y * width + x] === 1) {
+                return true;
             }
         }
     }
 
-    return hits > 0;
+    return false;
 };
 
-const scoreSegmentAgainstPolyline = (segment: Point2D[], polyline: Point2D[]) => {
-    if (segment.length === 0 || polyline.length < 2) {
-        return Number.POSITIVE_INFINITY;
+const closeSinglePointGaps = (hits: boolean[]) => {
+    if (hits.length < 3) {
+        return hits;
     }
 
-    let totalDistance = 0;
-    segment.forEach((point) => {
-        let bestDistance = Number.POSITIVE_INFINITY;
-        for (let index = 0; index < polyline.length - 1; index += 1) {
-            bestDistance = Math.min(
-                bestDistance,
-                distanceToSegment(point, polyline[index], polyline[index + 1]),
-            );
+    const closed = [...hits];
+    hits.forEach((hit, index) => {
+        if (hit) {
+            return;
         }
-        totalDistance += bestDistance;
+        const previous = hits[(index - 1 + hits.length) % hits.length];
+        const next = hits[(index + 1) % hits.length];
+        if (previous && next) {
+            closed[index] = true;
+        }
     });
 
-    return totalDistance / segment.length;
+    return closed;
 };
 
-const matchSharedChainToSegment = (
-    segment: Point2D[],
-    sharedChains: ProjectedSharedChain[],
-) => {
-    if (segment.length < 2) {
-        return null;
+const collectSharedRuns = (hits: boolean[]) => {
+    const firstFalse = hits.findIndex((hit) => !hit);
+    if (firstFalse === -1) {
+        return hits.length >= MIN_SHARED_POINT_COUNT ? [{ start: 0, end: hits.length - 1 }] : [];
     }
 
-    const segmentStart = segment[0];
-    const segmentEnd = segment[segment.length - 1];
-    let bestMatch: { points: Point2D[]; score: number } | null = null;
-
-    sharedChains.forEach((chain) => {
-        const forwardStartDistance = distanceBetweenPoints(segmentStart, chain.originalPoints[0]);
-        const forwardEndDistance = distanceBetweenPoints(
-            segmentEnd,
-            chain.originalPoints[chain.originalPoints.length - 1],
-        );
-        const reverseStartDistance = distanceBetweenPoints(
-            segmentStart,
-            chain.originalPoints[chain.originalPoints.length - 1],
-        );
-        const reverseEndDistance = distanceBetweenPoints(segmentEnd, chain.originalPoints[0]);
-
-        const endpointThreshold = 8;
-        const candidates: Point2D[][] = [];
-        if (forwardStartDistance <= endpointThreshold && forwardEndDistance <= endpointThreshold) {
-            candidates.push(chain.simplifiedPoints);
+    const runs: SharedRun[] = [];
+    let currentStart: number | null = null;
+    for (let step = 1; step <= hits.length; step += 1) {
+        const index = (firstFalse + step) % hits.length;
+        if (hits[index]) {
+            currentStart ??= index;
+            continue;
         }
-        if (reverseStartDistance <= endpointThreshold && reverseEndDistance <= endpointThreshold) {
-            candidates.push([...chain.simplifiedPoints].reverse());
-        }
-
-        candidates.forEach((candidate) => {
-            const score = scoreSegmentAgainstPolyline(segment, candidate);
-            if (!bestMatch || score < bestMatch.score) {
-                bestMatch = {
-                    points: candidate,
-                    score,
-                };
+        if (currentStart !== null) {
+            const end = (index - 1 + hits.length) % hits.length;
+            const count = currentStart <= end
+                ? end - currentStart + 1
+                : hits.length - currentStart + end + 1;
+            if (count >= MIN_SHARED_POINT_COUNT) {
+                runs.push({ start: currentStart, end });
             }
-        });
-    });
-
-    if (!bestMatch || bestMatch.score > 4) {
-        return null;
+            currentStart = null;
+        }
     }
 
-    return bestMatch.points;
+    return runs;
 };
 
-export const simplifyLoopByAnchorIndices = (
+const isSharedSegment = (sharedRuns: SharedRun[], startIndex: number, endIndex: number) =>
+    sharedRuns.some((run) => run.start === startIndex && run.end === endIndex);
+
+const pushRange = (ranges: number[], start: number, end: number) => {
+    if (end - start >= MIN_SHARED_POINT_COUNT - 1) {
+        ranges.push(start, end);
+    }
+};
+
+export const simplifyLoopWithSharedRanges = (
     loop: Point2D[],
-    anchorIndices: number[],
     epsilon: number,
     constraintMask: Uint8Array,
-    sharedChains: ProjectedSharedChain[],
     width: number,
     height: number,
     offsetX: number,
     offsetY: number,
 ) => {
-    if (anchorIndices.length < 2) {
-        return simplifyClosedPolyline(loop, epsilon);
+    if (loop.length < 3) {
+        return {
+            loop,
+            sharedRanges: [],
+        };
     }
 
-    const sortedAnchors = [...anchorIndices].sort((left, right) => left - right);
+    const hits = closeSinglePointGaps(
+        loop.map((point) => touchesConstraintMask(point, constraintMask, width, height, offsetX, offsetY)),
+    );
+    const sharedRuns = collectSharedRuns(hits);
+    if (sharedRuns.length === 0) {
+        return {
+            loop: simplifyClosedPolyline(loop, epsilon),
+            sharedRanges: [],
+        };
+    }
+
+    const anchors = [...new Set(sharedRuns.flatMap((run) => [run.start, run.end]))]
+        .sort((left, right) => left - right);
+    if (anchors.length < 2) {
+        return {
+            loop: simplifyClosedPolyline(loop, epsilon),
+            sharedRanges: [],
+        };
+    }
+
     const result: Point2D[] = [];
-    for (let index = 0; index < sortedAnchors.length; index += 1) {
-        const startIndex = sortedAnchors[index];
-        const endIndex = sortedAnchors[(index + 1) % sortedAnchors.length];
+    const sharedRanges: number[] = [];
+    anchors.forEach((startIndex, anchorIndex) => {
+        const endIndex = anchors[(anchorIndex + 1) % anchors.length];
         const segment = getLoopSegment(loop, startIndex, endIndex);
-        const simplified = isSegmentConstraintDriven(
-            segment,
-            constraintMask,
-            width,
-            height,
-            offsetX,
-            offsetY,
-        )
-            ? matchSharedChainToSegment(segment, sharedChains) ?? segment
-            : simplifyOpenPolyline(segment, epsilon);
-        if (index === 0) {
-            result.push(...simplified);
-        } else {
-            result.push(...simplified.slice(1));
+        const shared = isSharedSegment(sharedRuns, startIndex, endIndex);
+        const outputSegment = shared ? segment : simplifyOpenPolyline(segment, epsilon);
+        const appendPoints = anchorIndex === 0 ? outputSegment : outputSegment.slice(1);
+        const appendStart = result.length;
+        result.push(...appendPoints);
+        if (shared) {
+            pushRange(sharedRanges, appendStart, result.length - 1);
         }
+    });
+
+    if (result.length < 3) {
+        return {
+            loop: simplifyClosedPolyline(loop, epsilon),
+            sharedRanges: [],
+        };
     }
 
-    return result.length >= 3 ? result : simplifyClosedPolyline(loop, epsilon);
+    return {
+        loop: result,
+        sharedRanges,
+    };
 };

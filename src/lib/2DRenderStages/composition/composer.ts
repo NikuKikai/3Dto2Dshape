@@ -35,6 +35,8 @@ type PreparedShape = {
     orientedBounds: ProjectedPartShape['orientedBounds'];
     loopRanges: Uint32Array;
     loopPoints: Float32Array;
+    sharedLineVertices: Float32Array;
+    sharedChainColor: [number, number, number, number];
 };
 
 type ShapeGpuResource = {
@@ -42,6 +44,8 @@ type ShapeGpuResource = {
     fillBindGroup: GPUBindGroupLike;
     vertexBuffer: GPUBufferLike;
     vertexCount: number;
+    sharedLineVertexBuffer: GPUBufferLike | null;
+    sharedLineVertexCount: number;
     loopRangesBuffer: GPUBufferLike;
     loopPointsBuffer: GPUBufferLike;
 };
@@ -125,6 +129,67 @@ const flattenLoops = (shape: ProjectedPartShape) => {
     };
 };
 
+const addThickSegment = (
+    vertices: number[],
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+    width: number,
+) => {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const length = Math.hypot(dx, dy);
+    if (length <= 0.001) {
+        return;
+    }
+
+    const nx = (-dy / length) * width * 0.5;
+    const ny = (dx / length) * width * 0.5;
+    const ax = start.x + nx;
+    const ay = start.y + ny;
+    const bx = start.x - nx;
+    const by = start.y - ny;
+    const cx = end.x + nx;
+    const cy = end.y + ny;
+    const dx2 = end.x - nx;
+    const dy2 = end.y - ny;
+
+    vertices.push(ax, ay, bx, by, cx, cy, cx, cy, bx, by, dx2, dy2);
+};
+
+const buildSharedLineVertices = (shape: ProjectedPartShape, width: number) => {
+    const vertices: number[] = [];
+    shape.loops.forEach((loop, loopIndex) => {
+        const ranges = shape.loopSharedRanges[loopIndex] ?? [];
+        for (let rangeIndex = 0; rangeIndex < ranges.length - 1; rangeIndex += 2) {
+            const startIndex = ranges[rangeIndex];
+            const endIndex = ranges[rangeIndex + 1];
+            if (loop.length < 2 || startIndex === endIndex) {
+                continue;
+            }
+            if (startIndex < 0 || endIndex < 0 || startIndex >= loop.length || endIndex >= loop.length) {
+                continue;
+            }
+
+            if (startIndex <= endIndex) {
+                for (let index = startIndex; index < endIndex; index += 1) {
+                    addThickSegment(vertices, loop[index], loop[index + 1], width);
+                }
+                continue;
+            }
+
+            for (let index = startIndex; index < loop.length - 1; index += 1) {
+                addThickSegment(vertices, loop[index], loop[index + 1], width);
+            }
+            addThickSegment(vertices, loop[loop.length - 1], loop[0], width);
+            for (let index = 0; index < endIndex; index += 1) {
+                addThickSegment(vertices, loop[index], loop[index + 1], width);
+            }
+        }
+    });
+
+    return new Float32Array(vertices);
+};
+
 const buildPreparedShape = (
     shape: ProjectedPartShape,
     viewportWidth: number,
@@ -145,6 +210,8 @@ const buildPreparedShape = (
         orientedBounds: shape.orientedBounds,
         loopRanges: flattenedLoops.loopRanges,
         loopPoints: flattenedLoops.loopPoints,
+        sharedLineVertices: buildSharedLineVertices(shape, Math.max(1.5, settings.strokeWidth * 1.5)),
+        sharedChainColor: hexToRgba(shape.sharedChainColor, 1),
     };
 };
 
@@ -154,6 +221,7 @@ export class GpuOverlayComposer {
     private canvas: HTMLCanvasElement | null = null;
     private format: string | null = null;
     private fillPipeline: GPURenderPipelineLike | null = null;
+    private sharedLinePipeline: GPURenderPipelineLike | null = null;
     private bindGroupLayout: any = null;
     private depthTexture: GPUTextureLike | null = null;
     private depthTextureWidth = 0;
@@ -235,6 +303,15 @@ export class GpuOverlayComposer {
             renderPass.setVertexBuffer(0, resource.vertexBuffer);
             renderPass.draw(resource.vertexCount);
         });
+        resources.forEach((resource) => {
+            if (!resource.sharedLineVertexBuffer || resource.sharedLineVertexCount === 0) {
+                return;
+            }
+            renderPass.setPipeline(this.sharedLinePipeline);
+            renderPass.setBindGroup(0, resource.fillBindGroup);
+            renderPass.setVertexBuffer(0, resource.sharedLineVertexBuffer);
+            renderPass.draw(resource.sharedLineVertexCount);
+        });
 
         renderPass.end();
         const encodeMs = performance.now() - encodeStart;
@@ -246,6 +323,7 @@ export class GpuOverlayComposer {
         const frameResources = resources.flatMap((resource) => [
             resource.fillUniformBuffer,
             resource.vertexBuffer,
+            ...(resource.sharedLineVertexBuffer ? [resource.sharedLineVertexBuffer] : []),
             resource.loopRangesBuffer,
             resource.loopPointsBuffer,
         ]);
@@ -345,7 +423,7 @@ export class GpuOverlayComposer {
     }
 
     private ensurePipelines(device: GPUDeviceLike) {
-        if (this.fillPipeline) {
+        if (this.fillPipeline && this.sharedLinePipeline) {
             return;
         }
 
@@ -360,6 +438,7 @@ struct Uniforms {
     obbAxisXy: vec4<f32>,
     color: vec4<f32>,
     edgeColor: vec4<f32>,
+    sharedColor: vec4<f32>,
 }
 
 struct VertexInput {
@@ -572,6 +651,11 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
     output.depth = clamp(depthNdc * 0.5 + 0.5, 0.0, 1.0);
     return output;
 }
+
+@fragment
+fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
+    return uniforms.sharedColor;
+}
             `,
         });
 
@@ -637,6 +721,19 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
         };
 
         this.fillPipeline = device.createRenderPipeline(commonDescriptor);
+        this.sharedLinePipeline = device.createRenderPipeline({
+            ...commonDescriptor,
+            fragment: {
+                module: shaderModule,
+                entryPoint: 'fragmentSharedLineMain',
+                targets: [{ format: this.format }],
+            },
+            depthStencil: {
+                format: 'depth24plus',
+                depthWriteEnabled: false,
+                depthCompare: 'always',
+            },
+        });
     }
 
     private ensureDepthTexture(device: GPUDeviceLike, width: number, height: number) {
@@ -682,6 +779,9 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
             shape.bounds.offsetX + shape.bounds.width, shape.bounds.offsetY + shape.bounds.height,
         ]);
         const vertexBuffer = this.createBuffer(device, vertices, GPUBufferUsageVertex | GPUBufferUsageCopyDst);
+        const sharedLineVertexBuffer = shape.sharedLineVertices.length > 0
+            ? this.createBuffer(device, shape.sharedLineVertices, GPUBufferUsageVertex | GPUBufferUsageCopyDst)
+            : null;
 
         const fillUniformBuffer = this.createBuffer(
             device,
@@ -712,6 +812,7 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
                 shape.orientedBounds.axisY.y,
                 ...shape.color,
                 ...EDGE_COLOR,
+                ...shape.sharedChainColor,
             ]),
             GPUBufferUsageUniform | GPUBufferUsageCopyDst,
         );
@@ -730,6 +831,8 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
             fillBindGroup,
             vertexBuffer,
             vertexCount: 6,
+            sharedLineVertexBuffer,
+            sharedLineVertexCount: shape.sharedLineVertices.length / 2,
             loopRangesBuffer,
             loopPointsBuffer,
         };

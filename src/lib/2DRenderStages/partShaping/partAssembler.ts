@@ -6,7 +6,7 @@ import type {
     ProjectionMaskState,
     ProjectionOverlaySettings,
 } from '../../2DRenderShared/types';
-import { collectContourAnchorIndices, simplifyLoopByAnchorIndices } from './contourSimplification';
+import { simplifyLoopWithSharedRanges } from './contourSimplification';
 import { extractLoopsFromMask } from './contourExtraction';
 import { applyMotionDragToLoops } from './motionDrag';
 
@@ -14,15 +14,12 @@ export const buildProjectedPartShapeFromRasterData = (
     part: ProjectionPartSource,
     state: ProjectionMaskState,
     settings: ProjectionOverlaySettings,
+    visibleLeafIds: Set<string> | null,
     rasterData: GpuRasterizedPartData,
 ) => {
     const sharedChainsStart = performance.now();
     void part;
     void state;
-    const projectedSharedChains = {
-        mask: rasterData.sharedChainMask,
-        chains: [],
-    };
     const buildSharedChainsMs = performance.now() - sharedChainsStart;
 
     const extractLoopsStart = performance.now();
@@ -36,37 +33,28 @@ export const buildProjectedPartShapeFromRasterData = (
     const extractLoopsMs = performance.now() - extractLoopsStart;
 
     const simplifyLoopsStart = performance.now();
-    const simplifiedLoops = extractedLoops
-        .map((loop) => {
-            const anchorIndices = collectContourAnchorIndices(
+    const simplifiedLoopResults = extractedLoops
+        .map((loop) =>
+            simplifyLoopWithSharedRanges(
                 loop,
-                projectedSharedChains.mask,
-                rasterData.width,
-                rasterData.height,
-                rasterData.offsetX,
-                rasterData.offsetY,
-            );
-
-            return simplifyLoopByAnchorIndices(
-                loop,
-                anchorIndices,
                 settings.simplifyEpsilon,
-                projectedSharedChains.mask,
-                projectedSharedChains.chains,
+                rasterData.sharedChainMask,
                 rasterData.width,
                 rasterData.height,
                 rasterData.offsetX,
                 rasterData.offsetY,
-            );
-        })
-        .filter((loop) => loop.length >= 3 && Math.abs(polygonArea(loop)) > 6);
+            ),
+        )
+        .filter((result) => result.loop.length >= 3 && Math.abs(polygonArea(result.loop)) > 6);
+    const simplifiedLoops = simplifiedLoopResults.map((result) => result.loop);
+    const loopSharedRanges = simplifiedLoopResults.map((result) => result.sharedRanges);
     const simplifyLoopsMs = performance.now() - simplifyLoopsStart;
 
     const motionDragStart = performance.now();
     const loops = applyMotionDragToLoops(
         simplifiedLoops,
         rasterData.motion,
-        projectedSharedChains.mask,
+        rasterData.sharedChainMask,
         rasterData.width,
         rasterData.height,
         rasterData.offsetX,
@@ -94,6 +82,8 @@ export const buildProjectedPartShapeFromRasterData = (
         color: part.color,
         depth: rasterData.nearestDepth,
         loops,
+        loopSharedRanges,
+        sharedChainColor: visibleLeafIds?.has(part.leafId) ? '#FF2222' : '#FFD400',
         rasterBounds: {
             width: rasterData.width,
             height: rasterData.height,

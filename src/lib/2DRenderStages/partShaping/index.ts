@@ -80,6 +80,7 @@ export const shapeProjectedParts = async (
                 preparedPart.part,
                 state,
                 settings,
+                visibleLeafIds,
                 rasterData,
             );
             buildSharedChainsMs += result.timings.buildSharedChains;
