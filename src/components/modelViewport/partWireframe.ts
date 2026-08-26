@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PartNode, ProjectionPartSource } from '../../lib/preprocess';
+import type { PartNode, ProjectionPartSource, ProjectionSharedChain } from '../../lib/preprocess';
 
 export type PartSelectionMode = 'isolate' | 'wireframe';
 
@@ -55,6 +55,31 @@ export const buildWireframeEntries = (
     return { entries, positionCount };
 };
 
+export const buildSharedChainWireframeEntries = (
+    sharedChains: ProjectionSharedChain[],
+): { entries: PartWireframeEntry[]; positionCount: number } => {
+    const groupedIndices = new Map<THREE.Mesh | THREE.SkinnedMesh, number[]>();
+    sharedChains.forEach((chain) => {
+        const indices = groupedIndices.get(chain.mesh) ?? [];
+        for (let index = 0; index < chain.vertexIndices.length - 1; index += 1) {
+            indices.push(chain.vertexIndices[index], chain.vertexIndices[index + 1]);
+        }
+        groupedIndices.set(chain.mesh, indices);
+    });
+
+    let positionCount = 0;
+    const entries = [...groupedIndices.entries()].map(([mesh, vertexIndices]) => {
+        positionCount += vertexIndices.length;
+        return {
+            mesh,
+            vertexIndices,
+            positions: new Float32Array(vertexIndices.length * 3),
+        };
+    });
+
+    return { entries, positionCount };
+};
+
 export const updateWireframeEntries = (entries: PartWireframeEntry[]) => {
     const position = new THREE.Vector3();
     entries.forEach((entry) => {
@@ -82,6 +107,10 @@ export const createPartWireframe = (
     entries: PartWireframeEntry[],
     positionCount: number,
     color: number,
+    options: {
+        opacity?: number;
+        lineWidth?: number;
+    } = {},
 ) => {
     const mergedPositions = new Float32Array(positionCount * 3);
     writeWireframePositions(mergedPositions, entries);
@@ -95,7 +124,8 @@ export const createPartWireframe = (
             depthTest: false,
             depthWrite: false,
             transparent: true,
-            opacity: 0.9,
+            opacity: options.opacity ?? 0.75,
+            linewidth: options.lineWidth ?? 0.75,
             toneMapped: false,
         }),
     );

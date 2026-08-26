@@ -24,6 +24,7 @@ import {
 } from './triangleDebug';
 import {
     buildWireframeEntries,
+    buildSharedChainWireframeEntries,
     collectLeafIds,
     createPartWireframe,
     updateWireframeEntries,
@@ -32,6 +33,7 @@ import {
     type PartWireframeEntry,
 } from './partWireframe';
 import { applyPartVisibility, type MaterialVisibilityState } from './partVisibility';
+import type { ProjectionSharedChain } from '../../lib/preprocess';
 
 
 export type ModelViewportHandle = {
@@ -84,6 +86,7 @@ function ModelViewport(
     const materialStateRef = useRef(new WeakMap<THREE.Material, MaterialVisibilityState>());
     const leafMaterialMapRef = useRef(new Map<string, THREE.Material>());
     const projectionPartsRef = useRef<ProjectionPartSource[]>([]);
+    const projectionSharedChainsRef = useRef<ProjectionSharedChain[]>([]);
     const projectionMaskStateRef = useRef<ProjectionMaskState | null>(null);
     const partSelectionModeRef = useRef<PartSelectionMode>(partSelectionMode);
     const partsRef = useRef<PartNode[]>(parts);
@@ -222,7 +225,7 @@ function ModelViewport(
         let model: THREE.Object3D | null = null;
         let segmentationTimer: number | null = null;
         let pointerDown: { x: number; y: number; button: number } | null = null;
-        let debugLineOverlay: THREE.LineSegments | null = null;
+        let debugLineOverlay: THREE.Object3D | null = null;
         let targetMeshForAnimation: THREE.SkinnedMesh | null = null;
         let pendingVmdAnimation: THREE.AnimationClip | null = null;
         let segmentationReady = false;
@@ -232,8 +235,12 @@ function ModelViewport(
         let groundGrid: THREE.GridHelper | null = null;
         let selectedWireframe: THREE.LineSegments | null = null;
         let otherWireframe: THREE.LineSegments | null = null;
+        let selectedSharedChainWireframe: THREE.LineSegments | null = null;
+        let otherSharedChainWireframe: THREE.LineSegments | null = null;
         let selectedWireframeEntries: PartWireframeEntry[] = [];
         let otherWireframeEntries: PartWireframeEntry[] = [];
+        let selectedSharedChainWireframeEntries: PartWireframeEntry[] = [];
+        let otherSharedChainWireframeEntries: PartWireframeEntry[] = [];
 
         const getSelectedModelOption = () =>
             modelOptionsRef.current.find((option) => option.value === selectedModelRef.current) ?? null;
@@ -259,13 +266,22 @@ function ModelViewport(
                 return;
             }
             scene.remove(debugLineOverlay);
-            debugLineOverlay.geometry.dispose();
-            debugLineOverlay.material.dispose();
+            debugLineOverlay.traverse((child) => {
+                if (child instanceof THREE.LineSegments) {
+                    child.geometry.dispose();
+                    child.material.dispose();
+                }
+            });
             debugLineOverlay = null;
         };
 
         const clearPartWireframes = () => {
-            [selectedWireframe, otherWireframe].forEach((line) => {
+            [
+                selectedWireframe,
+                otherWireframe,
+                selectedSharedChainWireframe,
+                otherSharedChainWireframe,
+            ].forEach((line) => {
                 if (!line) {
                     return;
                 }
@@ -275,8 +291,12 @@ function ModelViewport(
             });
             selectedWireframe = null;
             otherWireframe = null;
+            selectedSharedChainWireframe = null;
+            otherSharedChainWireframe = null;
             selectedWireframeEntries = [];
             otherWireframeEntries = [];
+            selectedSharedChainWireframeEntries = [];
+            otherSharedChainWireframeEntries = [];
         };
 
         const clearGroundGrid = () => {
@@ -312,21 +332,67 @@ function ModelViewport(
             const otherParts = selectedLeafIds
                 ? projectionPartsRef.current.filter((part) => !selectedLeafIds.has(part.leafId))
                 : projectionPartsRef.current;
+            const selectedSharedChains = selectedLeafIds
+                ? projectionSharedChainsRef.current.filter((chain) =>
+                    chain.leafIds.some((leafId) => selectedLeafIds.has(leafId)),
+                )
+                : [];
+            const otherSharedChains = selectedLeafIds
+                ? projectionSharedChainsRef.current.filter((chain) =>
+                    !chain.leafIds.some((leafId) => selectedLeafIds.has(leafId)),
+                )
+                : projectionSharedChainsRef.current;
 
             const selected = buildWireframeEntries(selectedParts);
             const other = buildWireframeEntries(otherParts);
+            const selectedShared = buildSharedChainWireframeEntries(selectedSharedChains);
+            const otherShared = buildSharedChainWireframeEntries(otherSharedChains);
             selectedWireframeEntries = selected.entries;
             otherWireframeEntries = other.entries;
+            selectedSharedChainWireframeEntries = selectedShared.entries;
+            otherSharedChainWireframeEntries = otherShared.entries;
             updateWireframeEntries(selectedWireframeEntries);
             updateWireframeEntries(otherWireframeEntries);
+            updateWireframeEntries(selectedSharedChainWireframeEntries);
+            updateWireframeEntries(otherSharedChainWireframeEntries);
 
             if (other.positionCount > 0) {
-                otherWireframe = createPartWireframe(otherWireframeEntries, other.positionCount, 0x00d06f);
+                otherWireframe = createPartWireframe(otherWireframeEntries, other.positionCount, 0x00d06f, {
+                    opacity: 0.45,
+                    lineWidth: 0.5,
+                });
                 scene.add(otherWireframe);
             }
             if (selected.positionCount > 0) {
-                selectedWireframe = createPartWireframe(selectedWireframeEntries, selected.positionCount, 0xff2222);
+                selectedWireframe = createPartWireframe(selectedWireframeEntries, selected.positionCount, 0xff9f1a, {
+                    opacity: 0.85,
+                    lineWidth: 0.75,
+                });
                 scene.add(selectedWireframe);
+            }
+            if (otherShared.positionCount > 0) {
+                otherSharedChainWireframe = createPartWireframe(
+                    otherSharedChainWireframeEntries,
+                    otherShared.positionCount,
+                    0xffd400,
+                    {
+                        opacity: 0.95,
+                        lineWidth: 2,
+                    },
+                );
+                scene.add(otherSharedChainWireframe);
+            }
+            if (selectedShared.positionCount > 0) {
+                selectedSharedChainWireframe = createPartWireframe(
+                    selectedSharedChainWireframeEntries,
+                    selectedShared.positionCount,
+                    0xff2222,
+                    {
+                        opacity: 1,
+                        lineWidth: 2,
+                    },
+                );
+                scene.add(selectedSharedChainWireframe);
             }
         };
         refreshPartWireframesRef.current = refreshPartWireframes;
@@ -338,9 +404,13 @@ function ModelViewport(
 
             updateWireframeEntries(otherWireframeEntries);
             updateWireframeEntries(selectedWireframeEntries);
+            updateWireframeEntries(otherSharedChainWireframeEntries);
+            updateWireframeEntries(selectedSharedChainWireframeEntries);
             [
                 { line: otherWireframe, entries: otherWireframeEntries },
                 { line: selectedWireframe, entries: selectedWireframeEntries },
+                { line: otherSharedChainWireframe, entries: otherSharedChainWireframeEntries },
+                { line: selectedSharedChainWireframe, entries: selectedSharedChainWireframeEntries },
             ].forEach(({ line, entries }) => {
                 if (!line) {
                     return;
@@ -404,6 +474,7 @@ function ModelViewport(
             helperAttached = false;
             leafMaterialMapRef.current.clear();
             projectionPartsRef.current = [];
+            projectionSharedChainsRef.current = [];
             projectionMaskStateRef.current = null;
             visibleLeafIdsRef.current = null;
             onSelectedPartChange(null);
@@ -580,6 +651,7 @@ function ModelViewport(
             const segmentation = splitModelParts(targetModel, modelName);
             leafMaterialMapRef.current = segmentation.leafMaterialMap;
             projectionPartsRef.current = segmentation.projectionParts;
+            projectionSharedChainsRef.current = segmentation.projectionSharedChains;
             projectionMaskStateRef.current = createProjectionMaskState(
                 targetModel,
                 segmentation.leafMaterialMap,
@@ -757,7 +829,39 @@ function ModelViewport(
 
             clearDebugOverlay();
             const adjacentFaceIndices = getAdjacentFaceIndices(object.geometry, hit.faceIndex);
-            debugLineOverlay = buildTriangleDebugLines(object, [hit.faceIndex, ...adjacentFaceIndices]);
+            const debugGroup = new THREE.Group();
+            debugGroup.add(buildTriangleDebugLines(object, [hit.faceIndex, ...adjacentFaceIndices]));
+
+            const hitLeafId = getLeafIdFromIntersection(hit);
+            const selectedLeafIds = hitLeafId ? new Set([hitLeafId]) : collectLeafIds(partsRef.current, selectedPartIdRef.current);
+            const selectedSharedChains = selectedLeafIds
+                ? projectionSharedChainsRef.current.filter((chain) =>
+                    chain.leafIds.some((leafId) => selectedLeafIds.has(leafId)),
+                )
+                : [];
+            const otherSharedChains = selectedLeafIds
+                ? projectionSharedChainsRef.current.filter((chain) =>
+                    !chain.leafIds.some((leafId) => selectedLeafIds.has(leafId)),
+                )
+                : projectionSharedChainsRef.current;
+            const selectedShared = buildSharedChainWireframeEntries(selectedSharedChains);
+            const otherShared = buildSharedChainWireframeEntries(otherSharedChains);
+            updateWireframeEntries(selectedShared.entries);
+            updateWireframeEntries(otherShared.entries);
+            if (otherShared.positionCount > 0) {
+                debugGroup.add(createPartWireframe(otherShared.entries, otherShared.positionCount, 0xffd400, {
+                    opacity: 0.95,
+                    lineWidth: 2,
+                }));
+            }
+            if (selectedShared.positionCount > 0) {
+                debugGroup.add(createPartWireframe(selectedShared.entries, selectedShared.positionCount, 0xff2222, {
+                    opacity: 1,
+                    lineWidth: 2,
+                }));
+            }
+
+            debugLineOverlay = debugGroup;
             scene.add(debugLineOverlay);
             logTriangleDebugInfo(hit);
         };
