@@ -199,7 +199,12 @@ function ModelViewport(
         controls.target.set(0, 10, 0);
         controls.minDistance = 8;
         controls.maxDistance = 60;
-        controls.enablePan = false;
+        controls.enablePan = true;
+        controls.mouseButtons = {
+            LEFT: THREE.MOUSE.ROTATE,
+            MIDDLE: THREE.MOUSE.DOLLY,
+            RIGHT: THREE.MOUSE.PAN,
+        };
         let cameraChangedSinceLastProjection = true;
         const onCameraChange = () => {
             cameraChangedSinceLastProjection = true;
