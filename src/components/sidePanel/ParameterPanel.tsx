@@ -181,15 +181,28 @@ function CompositionSection({ projectionSettings, onProjectionSettingsChange }: 
 }
 
 function ParameterPanel(props: ParameterPanelProps) {
+    const { projectionSettings, onProjectionSettingsChange } = props;
+
     return (
         <div className="parameter-page">
             <MeshProjectionSection {...props} />
             <RasterizationSection {...props} />
             <PartShapingSection {...props} />
             <CompositionSection {...props} />
+            <button
+                type="button"
+                className={projectionSettings.showPerformanceLog ? 'part-chip active' : 'part-chip'}
+                onClick={() =>
+                    onProjectionSettingsChange({
+                        ...projectionSettings,
+                        showPerformanceLog: !projectionSettings.showPerformanceLog,
+                    })
+                }
+            >
+                Performance Log
+            </button>
         </div>
     );
 }
 
 export default ParameterPanel;
-

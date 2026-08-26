@@ -14,6 +14,7 @@ import {
 } from './components/modelViewport/assetOptions';
 import { INITIAL_POSE_ANIMATION_VALUE } from './components/modelViewport/mmdConstants';
 import type { PartSelectionMode } from './components/modelViewport/partWireframe';
+import { setPerformanceLogEnabled } from './lib/perfLogger';
 
 const LOCAL_MODEL_OPTIONS = parseLocalAssetOptions(import.meta.env.VITE_LOCAL_PMX_MODELS, 'model');
 const LOCAL_ANIMATION_OPTIONS = parseLocalAssetOptions(import.meta.env.VITE_LOCAL_VMD_MOTIONS, 'motion');
@@ -45,6 +46,7 @@ function App() {
         motionDragNormalThreshold: 0.2,
         motionDragNormalInfluence: 1.0,
         motionDragMaxPixels: 100,
+        showPerformanceLog: false,
     });
     const [selectedModel, setSelectedModel] = useState<string>(LOCAL_MODEL_OPTIONS[0]?.value ?? '');
     const [selectedAnimation, setSelectedAnimation] = useState<string>(selectedAnimationInitialValue);
@@ -74,6 +76,10 @@ function App() {
     useEffect(() => {
         animationOptionsRef.current = animationOptions;
     }, [animationOptions]);
+
+    useEffect(() => {
+        setPerformanceLogEnabled(projectionSettings.showPerformanceLog);
+    }, [projectionSettings.showPerformanceLog]);
 
     const handleAddModelDirectory = async () => {
         const directoryPicker = (window as WindowWithDirectoryPicker).showDirectoryPicker;

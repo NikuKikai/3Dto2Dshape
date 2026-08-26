@@ -14,6 +14,7 @@ export type ProjectionOverlaySettings = {
     motionDragNormalThreshold: number;
     motionDragNormalInfluence: number;
     motionDragMaxPixels: number;
+    showPerformanceLog: boolean;
 };
 
 export type ProjectedPartShape = {

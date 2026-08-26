@@ -343,6 +343,12 @@ canvas {
     height: 24px;
 }
 
+.parameter-page > .part-chip {
+    flex: 0 0 24px;
+    min-height: 24px;
+    height: 24px;
+}
+
 .part-toggle-inline {
     width: 14px;
     height: 14px;

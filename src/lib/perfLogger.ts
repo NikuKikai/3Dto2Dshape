@@ -11,13 +11,22 @@ type PerfBucket = {
 
 const buckets = new Map<string, PerfBucket>();
 const LOG_INTERVAL = 20;
+let performanceLogEnabled = false;
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
 const formatMs = (value: number) => `${value.toFixed(2).padStart(8, ' ')} ms`;
 const formatMetaValue = (value: number) => Number.isInteger(value) ? `${value}` : `${value.toFixed(2)}`;
 
+export const setPerformanceLogEnabled = (enabled: boolean) => {
+    performanceLogEnabled = enabled;
+};
+
 export const recordPerfSample = ({ label, values }: PerfSample) => {
+    if (!performanceLogEnabled) {
+        return;
+    }
+
     const bucket = buckets.get(label) ?? {
         count: 0,
         sums: {},
