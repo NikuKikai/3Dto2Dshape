@@ -229,6 +229,7 @@ function ModelViewport(
         let helperAttached = false;
         let animationLoadToken = 0;
         let modelLoadToken = 0;
+        let groundGrid: THREE.GridHelper | null = null;
         let selectedWireframe: THREE.LineSegments | null = null;
         let otherWireframe: THREE.LineSegments | null = null;
         let selectedWireframeEntries: PartWireframeEntry[] = [];
@@ -276,6 +277,26 @@ function ModelViewport(
             otherWireframe = null;
             selectedWireframeEntries = [];
             otherWireframeEntries = [];
+        };
+
+        const clearGroundGrid = () => {
+            if (!groundGrid) {
+                return;
+            }
+            scene.remove(groundGrid);
+            groundGrid.geometry.dispose();
+            groundGrid.material.dispose();
+            groundGrid = null;
+        };
+
+        const updateGroundGrid = (modelSize: THREE.Vector3) => {
+            clearGroundGrid();
+            const diameter = Math.max(modelSize.x, modelSize.z, modelSize.y * 0.6, 10);
+            const gridSize = Math.ceil(diameter * 4);
+            const divisions = Math.max(8, Math.min(48, Math.ceil(gridSize / 2.5)));
+            groundGrid = new THREE.GridHelper(gridSize, divisions, 0x3b82a0, 0x6fb6d1);
+            groundGrid.position.y = 0;
+            scene.add(groundGrid);
         };
 
         const refreshPartWireframes = () => {
@@ -374,6 +395,7 @@ function ModelViewport(
                 scene.remove(model);
                 disposeObject(model);
             }
+            clearGroundGrid();
             model = null;
             modelRef.current = null;
             targetMeshForAnimation = null;
@@ -630,6 +652,7 @@ function ModelViewport(
                 currentModel.position.y += size.y * 0.5;
 
                 scene.add(currentModel);
+                updateGroundGrid(size);
                 scheduleSegmentation(currentModel, selectedModelOption.label);
                 controls.target.set(0, size.y * 0.45, 0);
                 camera.position.set(size.x * 0.7, size.y * 0.75, size.z * 2.6 + 8);
@@ -832,6 +855,7 @@ function ModelViewport(
             }
             clearDebugOverlay();
             clearPartWireframes();
+            clearGroundGrid();
             modelRef.current = null;
             refreshPartWireframesRef.current = null;
             leafMaterialMapRef.current.clear();
