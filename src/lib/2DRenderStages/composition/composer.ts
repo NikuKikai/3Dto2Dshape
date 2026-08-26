@@ -575,36 +575,11 @@ fn isBoundary(screenPosition: vec2<f32>) -> bool {
 }
 
 fn sampleDepthNdc(screenPosition: vec2<f32>) -> f32 {
-    let depth = sampleDepthAtScreen(screenPosition);
-    if (depth < 1e19) {
-        return depth;
-    }
-
-    let center = vec2<f32>(
-        uniforms.rasterBounds.x + uniforms.rasterBounds.z * 0.5,
-        uniforms.rasterBounds.y + uniforms.rasterBounds.w * 0.5,
-    );
-    let clampedScreen = vec2<f32>(
+    let sampleScreen = vec2<f32>(
         clamp(screenPosition.x, uniforms.rasterBounds.x, uniforms.rasterBounds.x + uniforms.rasterBounds.z - 1.0),
         clamp(screenPosition.y, uniforms.rasterBounds.y, uniforms.rasterBounds.y + uniforms.rasterBounds.w - 1.0),
     );
-    let searchDirection = center - clampedScreen;
-    let searchLength = length(searchDirection);
-    if (searchLength <= 0.5) {
-        return sampleDepthAtScreen(center);
-    }
-
-    let stepCount = max(1, i32(ceil(searchLength)));
-    for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
-        let t = f32(stepIndex) / f32(stepCount);
-        let queryPoint = clampedScreen + searchDirection * t;
-        let queryDepth = sampleDepthAtScreen(queryPoint);
-        if (queryDepth < 1e19) {
-            return queryDepth;
-        }
-    }
-
-    return 1.0;
+    return sampleDepthAtScreen(sampleScreen);
 }
 
 @vertex

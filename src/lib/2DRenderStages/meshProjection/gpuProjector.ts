@@ -57,6 +57,8 @@ export type PartProjectionBounds = {
     maxX: number;
     maxY: number;
     nearestDepth: number;
+    seedX: number;
+    seedY: number;
 };
 
 export type ProjectionFrameResult = {
@@ -406,6 +408,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     var maxX = -1e20;
     var maxY = -1e20;
     var nearestDepth = 1e20;
+    var sumX = 0.0;
+    var sumY = 0.0;
 
     for (var index = 0u; index < descriptor.indexCount; index += 1u) {
         let vertexIndex = vertexIndices[descriptor.indexOffset + index];
@@ -415,11 +419,14 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         maxX = max(maxX, vertex.screenX);
         maxY = max(maxY, vertex.screenY);
         nearestDepth = min(nearestDepth, vertex.depth);
+        sumX += vertex.screenX;
+        sumY += vertex.screenY;
     }
 
     let outputOffset = descriptor.outputIndex * 2u;
     boundsOut[outputOffset] = vec4<f32>(minX, minY, maxX, maxY);
-    boundsOut[outputOffset + 1u] = vec4<f32>(nearestDepth, 0.0, 0.0, 0.0);
+    let divisor = max(f32(descriptor.indexCount), 1.0);
+    boundsOut[outputOffset + 1u] = vec4<f32>(nearestDepth, sumX / divisor, sumY / divisor, 0.0);
 }
                     `,
                 }),
@@ -589,13 +596,17 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
                 const maxX = boundsData[offset + 2];
                 const maxY = boundsData[offset + 3];
                 const nearestDepth = boundsData[offset + 4];
+                const seedX = boundsData[offset + 5];
+                const seedY = boundsData[offset + 6];
                 if (
                     Number.isFinite(minX) &&
                     Number.isFinite(minY) &&
                     Number.isFinite(maxX) &&
-                    Number.isFinite(maxY)
+                    Number.isFinite(maxY) &&
+                    Number.isFinite(seedX) &&
+                    Number.isFinite(seedY)
                 ) {
-                    boundsByPart.set(part.leafId, { minX, minY, maxX, maxY, nearestDepth });
+                    boundsByPart.set(part.leafId, { minX, minY, maxX, maxY, nearestDepth, seedX, seedY });
                 }
             });
             partBoundsResources.disposables.forEach((resource) => resource.destroy());

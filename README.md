@@ -32,7 +32,7 @@ flowchart TD
 
         S("projected\n vertex buffers")
         AE["GPU: Velocity Compute"]
-        T("per-part bounds,\n nearestDepth")
+        T("per-part bounds,\n nearestDepth,\n seed")
         T2(" ")
         S --> AE
         T --> T2
@@ -44,7 +44,7 @@ flowchart TD
 
     subgraph RASTER["GPU: Part Rasterization"]
         G["CPU: Atlas Packing"]
-        G -->|"part atlas regions"| AD
+        G -->|"part atlas regions,\n seed(for completion)"| AD
 
         AD(" ")
         AD --> J

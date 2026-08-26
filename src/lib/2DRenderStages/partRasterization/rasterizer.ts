@@ -404,8 +404,8 @@ class GpuPartRasterizer {
                     request.bounds.height,
                     request.atlasX,
                     request.atlasY,
-                    request.bounds.offsetX + request.bounds.width * 0.5,
-                    request.bounds.offsetY + request.bounds.height * 0.5,
+                    request.partBounds.seedX,
+                    request.partBounds.seedY,
                     0,
                     0,
                     0,
@@ -902,33 +902,6 @@ fn isRawMotionValid(atlasCoord: vec2<i32>) -> bool {
     return textureLoad(rawMotionAtlas, atlasCoord, 0).b > 0.5;
 }
 
-fn searchNearbyRawMotion(samplePoint: vec2<f32>) -> vec3<f32> {
-    let baseCoord = screenToAtlasCoord(samplePoint);
-    if (isRawMotionValid(baseCoord)) {
-        return vec3<f32>(sampleRawMotion(baseCoord), 1.0);
-    }
-
-    for (var radius = 1; radius <= 4; radius += 1) {
-        for (var y = -radius; y <= radius; y += 1) {
-            for (var x = -radius; x <= radius; x += 1) {
-                if (abs(x) != radius && abs(y) != radius) {
-                    continue;
-                }
-
-                let queryCoord = vec2<i32>(
-                    clampPixel(baseCoord.x + x, i32(uniforms.atlasX), i32(uniforms.atlasX + uniforms.width) - 1),
-                    clampPixel(baseCoord.y + y, i32(uniforms.atlasY), i32(uniforms.atlasY + uniforms.height) - 1),
-                );
-                if (isRawMotionValid(queryCoord)) {
-                    return vec3<f32>(sampleRawMotion(queryCoord), 1.0);
-                }
-            }
-        }
-    }
-
-    return vec3<f32>(0.0, 0.0, 0.0);
-}
-
 fn screenToAtlasCoord(samplePoint: vec2<f32>) -> vec2<i32> {
     let localX = clampPixel(
         i32(floor(samplePoint.x - uniforms.offsetX)),
@@ -943,19 +916,31 @@ fn screenToAtlasCoord(samplePoint: vec2<f32>) -> vec2<i32> {
     return vec2<i32>(i32(uniforms.atlasX) + localX, i32(uniforms.atlasY) + localY);
 }
 
-fn searchTowardCenter(samplePoint: vec2<f32>) -> f32 {
-    let center = vec2<f32>(uniforms.centerX, uniforms.centerY);
-    let direction = center - samplePoint;
-    let lengthToCenter = length(direction);
-    if (lengthToCenter <= 0.5) {
-        let centerCoord = screenToAtlasCoord(center);
-        return select(1e20, sampleRawDepth(centerCoord), isValid(centerCoord));
+fn rayExitDistance(samplePoint: vec2<f32>, direction: vec2<f32>) -> f32 {
+    var distanceLimit = 1e20;
+    let left = uniforms.offsetX;
+    let right = uniforms.offsetX + uniforms.width - 1.0;
+    let top = uniforms.offsetY;
+    let bottom = uniforms.offsetY + uniforms.height - 1.0;
+    if (direction.x > 0.0001) {
+        distanceLimit = min(distanceLimit, (right - samplePoint.x) / direction.x);
     }
+    if (direction.x < -0.0001) {
+        distanceLimit = min(distanceLimit, (left - samplePoint.x) / direction.x);
+    }
+    if (direction.y > 0.0001) {
+        distanceLimit = min(distanceLimit, (bottom - samplePoint.y) / direction.y);
+    }
+    if (direction.y < -0.0001) {
+        distanceLimit = min(distanceLimit, (top - samplePoint.y) / direction.y);
+    }
+    return max(distanceLimit, 0.0);
+}
 
-    let stepCount = max(1, i32(ceil(lengthToCenter)));
+fn searchDepthAlongDirection(samplePoint: vec2<f32>, direction: vec2<f32>) -> f32 {
+    let stepCount = max(1, i32(ceil(rayExitDistance(samplePoint, direction))));
     for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
-        let t = f32(stepIndex) / f32(stepCount);
-        let queryPoint = samplePoint + direction * t;
+        let queryPoint = samplePoint + direction * f32(stepIndex);
         let queryCoord = screenToAtlasCoord(queryPoint);
         if (isValid(queryCoord)) {
             return sampleRawDepth(queryCoord);
@@ -965,30 +950,48 @@ fn searchTowardCenter(samplePoint: vec2<f32>) -> f32 {
     return 1e20;
 }
 
-fn searchMotionTowardCenter(samplePoint: vec2<f32>) -> vec3<f32> {
-    let nearbyMotion = searchNearbyRawMotion(samplePoint);
-    if (nearbyMotion.z > 0.5) {
-        return nearbyMotion;
-    }
-
-    let center = vec2<f32>(uniforms.centerX, uniforms.centerY);
-    let direction = center - samplePoint;
-    let lengthToCenter = length(direction);
-    if (lengthToCenter <= 0.5) {
-        return searchNearbyRawMotion(center);
-    }
-
-    let stepCount = max(1, i32(ceil(lengthToCenter)));
+fn searchMotionAlongDirection(samplePoint: vec2<f32>, direction: vec2<f32>) -> vec3<f32> {
+    let stepCount = max(1, i32(ceil(rayExitDistance(samplePoint, direction))));
     for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
-        let t = f32(stepIndex) / f32(stepCount);
-        let queryPoint = samplePoint + direction * t;
-        let queryMotion = searchNearbyRawMotion(queryPoint);
-        if (queryMotion.z > 0.5) {
-            return queryMotion;
+        let queryPoint = samplePoint + direction * f32(stepIndex);
+        let queryCoord = screenToAtlasCoord(queryPoint);
+        if (isRawMotionValid(queryCoord)) {
+            return vec3<f32>(sampleRawMotion(queryCoord), 1.0);
         }
     }
 
     return vec3<f32>(0.0, 0.0, 0.0);
+}
+
+fn seedDirection(samplePoint: vec2<f32>) -> vec2<f32> {
+    let seed = vec2<f32>(
+        clamp(uniforms.centerX, uniforms.offsetX, uniforms.offsetX + uniforms.width - 1.0),
+        clamp(uniforms.centerY, uniforms.offsetY, uniforms.offsetY + uniforms.height - 1.0),
+    );
+    let delta = seed - samplePoint;
+    let deltaLength = length(delta);
+    if (deltaLength <= 0.0001) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    return delta / deltaLength;
+}
+
+fn searchDepthBidirectional(samplePoint: vec2<f32>) -> f32 {
+    let direction = seedDirection(samplePoint);
+    let forward = searchDepthAlongDirection(samplePoint, direction);
+    if (forward < 1e19) {
+        return forward;
+    }
+    return searchDepthAlongDirection(samplePoint, -direction);
+}
+
+fn searchMotionBidirectional(samplePoint: vec2<f32>) -> vec3<f32> {
+    let direction = seedDirection(samplePoint);
+    let forward = searchMotionAlongDirection(samplePoint, direction);
+    if (forward.z > 0.5) {
+        return forward;
+    }
+    return searchMotionAlongDirection(samplePoint, -direction);
 }
 
 @compute @workgroup_size(${WORKGROUP_SIZE}, ${WORKGROUP_SIZE}, 1)
@@ -1010,11 +1013,11 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         uniforms.offsetX + f32(globalId.x) + 0.5,
         uniforms.offsetY + f32(globalId.y) + 0.5
     );
-    let completedMotion = searchMotionTowardCenter(samplePoint);
+    let completedMotion = searchMotionBidirectional(samplePoint);
     textureStore(
         completedDepthAtlas,
         atlasCoord,
-        vec4<f32>(searchTowardCenter(samplePoint), 0.0, 0.0, 0.0),
+        vec4<f32>(searchDepthBidirectional(samplePoint), 0.0, 0.0, 0.0),
     );
     textureStore(
         completedMotionAtlas,

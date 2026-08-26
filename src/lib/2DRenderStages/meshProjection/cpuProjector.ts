@@ -92,6 +92,9 @@ const computePartBounds = (
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
     let nearestDepth = Number.POSITIVE_INFINITY;
+    let sumX = 0;
+    let sumY = 0;
+    let sampleCount = 0;
 
     part.triangles.forEach((triangle) => {
         triangle.vertexIndices.forEach((vertexIndex) => {
@@ -106,6 +109,9 @@ const computePartBounds = (
             maxX = Math.max(maxX, x);
             maxY = Math.max(maxY, y);
             nearestDepth = Math.min(nearestDepth, z);
+            sumX += x;
+            sumY += y;
+            sampleCount += 1;
         });
     });
 
@@ -118,7 +124,15 @@ const computePartBounds = (
         return null;
     }
 
-    return { minX, minY, maxX, maxY, nearestDepth };
+    return {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        nearestDepth,
+        seedX: sumX / Math.max(sampleCount, 1),
+        seedY: sumY / Math.max(sampleCount, 1),
+    };
 };
 
 class CpuMeshProjectionPipeline {
