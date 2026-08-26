@@ -5,6 +5,7 @@ import type { ProjectionOverlaySettings } from '../lib/2DRenderShared/types';
 type PartPanelProps = {
   parts: PartNode[];
   selectedPartId: string | null;
+  partSelectionMode: 'isolate' | 'wireframe';
   projectionSettings: ProjectionOverlaySettings;
   modelOptions: Array<{ label: string; value: string }>;
   selectedModel: string;
@@ -23,6 +24,7 @@ type PartPanelProps = {
   onStepForwardStrideFrames: () => void;
   onFrameStrideChange: (value: number) => void;
   onSelect: (partId: string | null) => void;
+  onPartSelectionModeChange: (mode: 'isolate' | 'wireframe') => void;
   onProjectionSettingsChange: (settings: ProjectionOverlaySettings) => void;
 };
 
@@ -110,6 +112,7 @@ const collectParentPaths = (parts: PartNode[]) => {
 function PartPanel({
   parts,
   selectedPartId,
+  partSelectionMode,
   projectionSettings,
   modelOptions,
   selectedModel,
@@ -128,6 +131,7 @@ function PartPanel({
   onStepForwardStrideFrames,
   onFrameStrideChange,
   onSelect,
+  onPartSelectionModeChange,
   onProjectionSettingsChange,
 }: PartPanelProps) {
   const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(() => collectParentPaths(parts));
@@ -423,65 +427,83 @@ function PartPanel({
           </div>
         ) : (
           <div className="parts-page">
-            <button
-              type="button"
-              className={selectedPartId === null ? 'part-chip all-part-chip active' : 'part-chip all-part-chip'}
-              onClick={() => onSelect(null)}
-            >
-              All
-            </button>
-            <div
-              ref={listRef}
-              className="part-list"
-              onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-            >
-              <div className="part-list-spacer" style={{ height: `${totalHeight}px` }}>
-                <div
-                  className="part-list-window"
-                  style={{ transform: `translateY(${startIndex * ROW_STRIDE}px)` }}
-                >
-                  {renderedRows.map((row) => {
-                    const isCollapsed = collapsedPaths.has(row.path);
-                    return (
-                      <div key={row.path} className="part-row" style={{ paddingLeft: `${row.depth * 10}px` }}>
-                        <button
-                          type="button"
-                          className={selectedPartId === row.id ? 'part-chip part-row-chip active' : 'part-chip part-row-chip'}
-                          onClick={() => onSelect(row.id)}
-                        >
-                          <span className="part-chip-label">
-                            <span
-                              className={row.hasChildren ? 'part-toggle-inline' : 'part-toggle-inline ghost'}
-                              onClick={(event) => {
-                                if (!row.hasChildren) {
-                                  return;
-                                }
-                                event.stopPropagation();
-                                handleToggleCollapse(row.path);
-                              }}
-                              aria-label={row.hasChildren ? `Toggle ${row.label}` : undefined}
-                              role={row.hasChildren ? 'button' : undefined}
-                              tabIndex={row.hasChildren ? 0 : -1}
-                            >
-                              {row.hasChildren ? (isCollapsed ? '+' : '-') : ''}
-                            </span>
-                            {row.swatchColor ? (
+            <div className="option-button-row">
+              <button
+                type="button"
+                className={partSelectionMode === 'isolate' ? 'option-button active' : 'option-button'}
+                onClick={() => onPartSelectionModeChange('isolate')}
+              >
+                Isolate
+              </button>
+              <button
+                type="button"
+                className={partSelectionMode === 'wireframe' ? 'option-button active' : 'option-button'}
+                onClick={() => onPartSelectionModeChange('wireframe')}
+              >
+                Wire
+              </button>
+            </div>
+            <div className="part-browser">
+              <button
+                type="button"
+                className={selectedPartId === null ? 'part-chip all-part-chip active' : 'part-chip all-part-chip'}
+                onClick={() => onSelect(null)}
+              >
+                All
+              </button>
+              <div
+                ref={listRef}
+                className="part-list"
+                onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+              >
+                <div className="part-list-spacer" style={{ height: `${totalHeight}px` }}>
+                  <div
+                    className="part-list-window"
+                    style={{ transform: `translateY(${startIndex * ROW_STRIDE}px)` }}
+                  >
+                    {renderedRows.map((row) => {
+                      const isCollapsed = collapsedPaths.has(row.path);
+                      return (
+                        <div key={row.path} className="part-row" style={{ paddingLeft: `${row.depth * 10}px` }}>
+                          <button
+                            type="button"
+                            className={selectedPartId === row.id ? 'part-chip part-row-chip active' : 'part-chip part-row-chip'}
+                            onClick={() => onSelect(row.id)}
+                          >
+                            <span className="part-chip-label">
                               <span
-                                className="part-swatch"
-                                style={{ backgroundColor: row.swatchColor }}
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                            <span>
-                              {row.label}
-                              {row.hasChildren ? ` (${row.childCount})` : ''}
+                                className={row.hasChildren ? 'part-toggle-inline' : 'part-toggle-inline ghost'}
+                                onClick={(event) => {
+                                  if (!row.hasChildren) {
+                                    return;
+                                  }
+                                  event.stopPropagation();
+                                  handleToggleCollapse(row.path);
+                                }}
+                                aria-label={row.hasChildren ? `Toggle ${row.label}` : undefined}
+                                role={row.hasChildren ? 'button' : undefined}
+                                tabIndex={row.hasChildren ? 0 : -1}
+                              >
+                                {row.hasChildren ? (isCollapsed ? '+' : '-') : ''}
+                              </span>
+                              {row.swatchColor ? (
+                                <span
+                                  className="part-swatch"
+                                  style={{ backgroundColor: row.swatchColor }}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              <span>
+                                {row.label}
+                                {row.hasChildren ? ` (${row.childCount})` : ''}
+                              </span>
                             </span>
-                          </span>
-                          <span>{row.triangleCount}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
+                            <span>{row.triangleCount}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
