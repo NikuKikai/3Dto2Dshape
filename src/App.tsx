@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import ModelViewport, { type ModelViewportHandle } from './components/modelViewport/ModelViewport';
 import PartPanel from './components/PartPanel';
 import ProjectionOverlay, { type ProjectionOverlayHandle } from './components/ProjectionOverlay';
-import type { PartNode } from './lib/modelParts';
+import type { PartNode } from './lib/preprocess';
 import type { ProjectionOverlaySettings } from './lib/2DRenderShared/types';
 import {
     collectDirectoryFiles,
@@ -181,3 +181,4 @@ function App() {
 }
 
 export default App;
+

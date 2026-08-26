@@ -1,4 +1,4 @@
-import type { ProjectionPartSource } from '../../modelParts';
+import type { ProjectionPartSource } from '../../preprocess';
 import { simplifyOpenPolyline } from '../../2DRenderShared/geometry';
 import type {
     MaskBounds,
@@ -104,3 +104,4 @@ export const buildProjectedSharedChainsForPart = (
         chains,
     };
 };
+

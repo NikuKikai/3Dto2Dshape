@@ -2,7 +2,7 @@ import { forwardRef, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import type { ProjectionMaskState, ProjectionOverlaySettings } from '../lib/2DRenderShared/types';
 import { OverlayRenderPipeline } from '../lib/2DRenderPipeline/overlayPipeline';
-import type { ProjectionPartSource } from '../lib/modelParts';
+import type { ProjectionPartSource } from '../lib/preprocess';
 
 export type ProjectionOverlayHandle = {
     isBusy: () => boolean;
@@ -58,3 +58,4 @@ const ProjectionOverlay = forwardRef<ProjectionOverlayHandle>(function Projectio
 });
 
 export default ProjectionOverlay;
+

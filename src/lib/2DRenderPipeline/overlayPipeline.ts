@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ProjectionPartSource } from '../modelParts';
+import type { ProjectionPartSource } from '../preprocess';
 import { recordPerfSample } from '../perfLogger';
 import type { ProjectionMaskState, ProjectionOverlaySettings } from '../2DRenderShared/types';
 import { clear2DRenderComposition, compose2DRenderOverlay } from '../2DRenderStages/composition';
@@ -162,3 +162,4 @@ export class OverlayRenderPipeline {
         }
     }
 }
+

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PartNode } from '../lib/modelParts';
+import type { PartNode } from '../lib/preprocess';
 import type { ProjectionOverlaySettings } from '../lib/2DRenderShared/types';
 
 type PartPanelProps = {
@@ -515,3 +515,4 @@ function PartPanel({
 }
 
 export default PartPanel;
+

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PartNode, ProjectionPartSource } from '../../lib/modelParts';
+import type { PartNode, ProjectionPartSource } from '../../lib/preprocess';
 
 export type PartSelectionMode = 'isolate' | 'wireframe';
 
@@ -59,7 +59,7 @@ export const updateWireframeEntries = (entries: PartWireframeEntry[]) => {
     const position = new THREE.Vector3();
     entries.forEach((entry) => {
         const positionAttribute = entry.mesh.geometry.getAttribute('position');
-        entry.mesh.updateWorldMatrix(true, false);
+        entry.mesh.updateWorldMatrix(true, true);
         if (entry.mesh instanceof THREE.SkinnedMesh) {
             entry.mesh.skeleton.update();
         }
@@ -120,3 +120,4 @@ const writeWireframePositions = (
         offset += entry.positions.length;
     });
 };
+

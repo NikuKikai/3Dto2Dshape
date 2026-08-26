@@ -1,4 +1,4 @@
-import type { ProjectionSharedChain } from '../modelParts';
+import type { ProjectionSharedChain } from '../preprocess';
 import type { OrientedBounds2D } from '../orientedBounds';
 
 export type ProjectionOverlaySettings = {
@@ -60,3 +60,4 @@ export type MeshProjectionCache = {
     screenY: Float32Array;
     depth: Float32Array;
 };
+

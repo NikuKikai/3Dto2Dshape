@@ -1,5 +1,5 @@
 import type { GpuRasterizedPartData } from '../partRasterization/rasterizer';
-import type { ProjectionPartSource } from '../../modelParts';
+import type { ProjectionPartSource } from '../../preprocess';
 import { polygonArea } from '../../2DRenderShared/geometry';
 import type {
     ProjectedPartShape,
@@ -121,3 +121,4 @@ export const buildProjectedPartShapeFromRasterData = (
         },
     };
 };
+

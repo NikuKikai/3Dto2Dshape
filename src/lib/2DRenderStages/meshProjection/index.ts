@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ProjectionPartSource } from '../../modelParts';
+import type { ProjectionPartSource } from '../../preprocess';
 import { getSharedWebGpuContext } from '../../webgpuShared';
 import { getCpuScreenProjector as getCpuMeshProjectionImpl } from './cpuProjector';
 import {
@@ -284,3 +284,4 @@ export const getWebGpuScreenProjector = () => {
     gpuStage ??= new MeshProjectionStageWithVelocity(getGpuMeshProjectionImpl());
     return gpuStage;
 };
+

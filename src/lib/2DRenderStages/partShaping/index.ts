@@ -1,5 +1,5 @@
 import type { GpuDepthAtlasState } from '../partRasterization/rasterizer';
-import type { ProjectionPartSource } from '../../modelParts';
+import type { ProjectionPartSource } from '../../preprocess';
 import { recordPerfSample } from '../../perfLogger';
 import type { ProjectionFrameResult } from '../meshProjection';
 import type { ProjectionMaskState, ProjectionOverlaySettings } from '../../2DRenderShared/types';
@@ -111,3 +111,4 @@ export const shapeProjectedParts = async (
         depthAtlas,
     };
 };
+

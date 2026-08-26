@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { MeshProjectionCache } from '../../2DRenderShared/types';
-import type { ProjectionPartSource } from '../../modelParts';
+import type { ProjectionPartSource } from '../../preprocess';
 import { recordPerfSample } from '../../perfLogger';
 import { getSharedWebGpuContext } from '../../webgpuShared';
 
@@ -921,3 +921,4 @@ export const getWebGpuScreenProjector = () => {
     pipeline ??= new WebGpuProjectionPipeline();
     return pipeline;
 };
+

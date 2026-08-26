@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ProjectionPartSource, ProjectionSharedChain } from '../modelParts';
+import type { ProjectionPartSource, ProjectionSharedChain } from '../preprocess';
 import type { ProjectionMaskState } from './types';
 
 export const createProjectionMaskState = (
@@ -12,3 +12,4 @@ export const createProjectionMaskState = (
         sharedChains,
     } satisfies ProjectionMaskState;
 };
+

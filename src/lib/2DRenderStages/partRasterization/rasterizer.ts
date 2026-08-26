@@ -1,4 +1,4 @@
-import type { ProjectionPartSource, ProjectionSharedChain } from '../../modelParts';
+import type { ProjectionPartSource, ProjectionSharedChain } from '../../preprocess';
 import { computeOrientedBounds2D, type OrientedBounds2D } from '../../orientedBounds';
 import type { Point2D } from '../../2DRenderShared/types';
 import { recordPerfSample } from '../../perfLogger';
@@ -1370,3 +1370,4 @@ export const getGpuPartRasterizer = () => {
     rasterizer ??= new GpuPartRasterizer();
     return rasterizer;
 };
+

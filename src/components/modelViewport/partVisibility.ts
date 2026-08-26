@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PartNode } from '../../lib/modelParts';
+import type { PartNode } from '../../lib/preprocess';
 import { collectLeafIds, type PartSelectionMode } from './partWireframe';
 
 export type MaterialVisibilityState = {
@@ -37,3 +37,4 @@ export const applyPartVisibility = ({
 
     return selectedPartId === null ? null : selectedLeafIds;
 };
+

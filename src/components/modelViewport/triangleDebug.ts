@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getTriangleSampleDebugInfo } from '../../lib/modelParts';
+import { getTriangleSampleDebugInfo } from '../../lib/preprocess';
 
 const POSITION_KEY_EPSILON = 1e-4;
 
@@ -226,3 +226,4 @@ export const logTriangleDebugInfo = (intersection: THREE.Intersection<THREE.Obje
     });
     console.groupEnd();
 };
+

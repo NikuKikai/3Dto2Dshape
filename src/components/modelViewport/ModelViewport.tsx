@@ -9,7 +9,7 @@ import {
     splitModelParts,
     type PartNode,
     type ProjectionPartSource,
-} from '../../lib/modelParts';
+} from '../../lib/preprocess';
 import type { ProjectionMaskState, ProjectionOverlaySettings } from '../../lib/2DRenderShared/types';
 import { createProjectionMaskState } from '../../lib/2DRenderShared/maskState';
 import { getCpuScreenProjector, getWebGpuScreenProjector } from '../../lib/2DRenderStages/meshProjection';
@@ -571,12 +571,10 @@ function ModelViewport(
                 ((currentAnimationTimeRef.current + deltaSeconds) % duration + duration) % duration;
             setAnimationTime(nextTime);
         };
-        playbackControlsRef.current = {
-            stepBackwardStrideFrames: () => stepAnimationByFrames(-frameStrideRef.current),
-            stepBackwardSingleFrame: () => stepAnimationByFrames(-1),
-            stepForwardSingleFrame: () => stepAnimationByFrames(1),
-            stepForwardStrideFrames: () => stepAnimationByFrames(frameStrideRef.current),
-        };
+        playbackControlsRef.current.stepBackwardStrideFrames = () => stepAnimationByFrames(-frameStrideRef.current);
+        playbackControlsRef.current.stepBackwardSingleFrame = () => stepAnimationByFrames(-1);
+        playbackControlsRef.current.stepForwardSingleFrame = () => stepAnimationByFrames(1);
+        playbackControlsRef.current.stepForwardStrideFrames = () => stepAnimationByFrames(frameStrideRef.current);
 
         const applySegmentation = (targetModel: THREE.Object3D, modelName: string) => {
             const segmentation = splitModelParts(targetModel, modelName);
@@ -792,6 +790,9 @@ function ModelViewport(
             if (!playbackPausedRef.current && model && 'update' in model && typeof model.update === 'function') {
                 model.update(delta);
             }
+            if (!playbackPausedRef.current) {
+                modelRef.current?.updateMatrixWorld(true);
+            }
             controls.update();
             updatePartWireframeGeometry();
             renderer.render(scene, camera);
@@ -876,3 +877,4 @@ function ModelViewport(
 }
 
 export default forwardRef(ModelViewport);
+
