@@ -108,14 +108,19 @@ function ModelViewport(
     });
     const frameStrideRef = useRef(frameStride);
     const playbackPausedRef = useRef(isPlaybackPaused);
-    const forceProjectionRefreshRef = useRef(true);
     const currentAnimationTimeRef = useRef(0);
     const currentAnimationDurationRef = useRef(0);
+    const renderTickRef = useRef(1);
+
+    const requestRender = () => {
+        renderTickRef.current += 1;
+    };
 
     useImperativeHandle(ref, () => playbackControlsRef.current, []);
 
     useEffect(() => {
         projectionSettingsRef.current = projectionSettings;
+        requestRender();
     }, [projectionSettings]);
 
     useEffect(() => {
@@ -128,7 +133,7 @@ function ModelViewport(
 
     useEffect(() => {
         partSelectionModeRef.current = partSelectionMode;
-        forceProjectionRefreshRef.current = true;
+        requestRender();
         refreshPartWireframesRef.current?.();
     }, [partSelectionMode]);
 
@@ -139,6 +144,7 @@ function ModelViewport(
 
     useEffect(() => {
         selectedPartIdRef.current = selectedPartId;
+        requestRender();
         refreshPartWireframesRef.current?.();
     }, [selectedPartId]);
 
@@ -152,11 +158,13 @@ function ModelViewport(
 
     useEffect(() => {
         selectedModelRef.current = selectedModel;
+        requestRender();
         reloadModelRef.current?.();
     }, [selectedModel]);
 
     useEffect(() => {
         selectedAnimationRef.current = selectedAnimation;
+        requestRender();
         reloadAnimationRef.current?.();
     }, [selectedAnimation]);
 
@@ -208,9 +216,8 @@ function ModelViewport(
             MIDDLE: THREE.MOUSE.DOLLY,
             RIGHT: THREE.MOUSE.PAN,
         };
-        let cameraChangedSinceLastProjection = true;
         const onCameraChange = () => {
-            cameraChangedSinceLastProjection = true;
+            requestRender();
         };
         controls.addEventListener('change', onCameraChange);
 
@@ -479,7 +486,7 @@ function ModelViewport(
             visibleLeafIdsRef.current = null;
             onSelectedPartChange(null);
             onPartsChange([]);
-            forceProjectionRefreshRef.current = true;
+            requestRender();
         };
 
         const tryAttachMmdAnimation = async () => {
@@ -526,7 +533,7 @@ function ModelViewport(
                     animation,
                     physics: true,
                 });
-                forceProjectionRefreshRef.current = true;
+                requestRender();
                 console.log('Applied VMD animation with physics.', {
                     clip: animation.name,
                     trackCount: animation.tracks.length,
@@ -538,7 +545,7 @@ function ModelViewport(
                         animation,
                         physics: false,
                     });
-                    forceProjectionRefreshRef.current = true;
+                    requestRender();
                     console.log('Applied VMD animation without physics.', {
                         clip: animation.name,
                         trackCount: animation.tracks.length,
@@ -562,7 +569,7 @@ function ModelViewport(
             pendingVmdAnimation = null;
             currentAnimationTimeRef.current = 0;
             currentAnimationDurationRef.current = 0;
-            forceProjectionRefreshRef.current = true;
+            requestRender();
 
                 detachCurrentAnimation(targetMesh);
 
@@ -622,7 +629,7 @@ function ModelViewport(
             currentAnimationTimeRef.current = timeSeconds;
             targetMesh.updateMatrixWorld(true);
             modelRef.current?.updateMatrixWorld(true);
-            forceProjectionRefreshRef.current = true;
+            requestRender();
         };
 
         const stepAnimationByFrames = (frameCount: number) => {
@@ -874,7 +881,8 @@ function ModelViewport(
         const cpuProjector = getCpuScreenProjector();
         const webGpuProjector = getWebGpuScreenProjector();
         let projectionFrameId = 0;
-        let submittedProjectionTick = -1;
+        let submittedFrameStepTick = -1;
+        let submittedRenderTick = -1;
         const animate = () => {
             if (disposed) {
                 return;
@@ -905,11 +913,11 @@ function ModelViewport(
             const resultHeight = resultPane?.clientHeight ?? 0;
             projectionFrameId += 1;
             const currentStride = Math.max(1, Math.floor(frameStrideRef.current));
-            const projectionTick = Math.floor((projectionFrameId - 1) / currentStride);
+            const frameStepTick = Math.floor((projectionFrameId - 1) / currentStride);
+            const currentRenderTick = renderTickRef.current;
             const shouldSubmitProjection =
-                forceProjectionRefreshRef.current ||
-                cameraChangedSinceLastProjection ||
-                (!playbackPausedRef.current && projectionTick !== submittedProjectionTick);
+                currentRenderTick !== submittedRenderTick ||
+                (!playbackPausedRef.current && frameStepTick !== submittedFrameStepTick);
 
             if (shouldSubmitProjection && projectionMaskStateRef.current) {
                 const projectionSettings = projectionSettingsRef.current;
@@ -921,9 +929,8 @@ function ModelViewport(
                     return;
                 }
 
-                submittedProjectionTick = projectionTick;
-                forceProjectionRefreshRef.current = false;
-                cameraChangedSinceLastProjection = false;
+                submittedFrameStepTick = frameStepTick;
+                submittedRenderTick = currentRenderTick;
                 meshProjector.requestFrame(
                     projectionPartsRef.current,
                     camera,
