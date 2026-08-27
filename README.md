@@ -31,14 +31,14 @@ flowchart TD
         F --> T
 
         S("projected\n vertex buffers")
-        AE["GPU: Velocity Compute"]
+        AE["GPU: Motion Compute"]
         T("per-part bounds,\n nearestDepth,\n seed")
         T2(" ")
         S --> AE
         T --> T2
     end
 
-    AE -->|"velocity vertex buffers"| AG
+    AE -->|"velocity / acceleration\n buffers"| AG
     S --> AD
     T2 --> G
 
