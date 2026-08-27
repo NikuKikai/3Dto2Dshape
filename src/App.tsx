@@ -16,8 +16,12 @@ import { INITIAL_POSE_ANIMATION_VALUE } from './components/modelViewport/mmdCons
 import type { PartSelectionMode } from './components/modelViewport/partWireframe';
 import { setPerformanceLogEnabled } from './lib/perfLogger';
 
-const LOCAL_MODEL_OPTIONS = parseLocalAssetOptions(import.meta.env.VITE_LOCAL_PMX_MODELS, 'model');
-const LOCAL_ANIMATION_OPTIONS = parseLocalAssetOptions(import.meta.env.VITE_LOCAL_VMD_MOTIONS, 'motion');
+const LOCAL_MODEL_OPTIONS = import.meta.env.DEV
+    ? parseLocalAssetOptions(import.meta.env.VITE_LOCAL_PMX_MODELS, 'model')
+    : [];
+const LOCAL_ANIMATION_OPTIONS = import.meta.env.DEV
+    ? parseLocalAssetOptions(import.meta.env.VITE_LOCAL_VMD_MOTIONS, 'motion')
+    : [];
 
 function App() {
     const resultPaneRef = useRef<HTMLDivElement | null>(null);
@@ -132,6 +136,15 @@ function App() {
         setSelectedAnimation(option.value);
     };
 
+    const selectedModelExists = modelOptions.some((option) => option.value === selectedModel);
+    const displayedSelectedModel = selectedModelExists ? selectedModel : '';
+    const displayedAnimationOptions = [
+        ...(selectedModelExists ? [{ label: 'Initial Pose', value: INITIAL_POSE_ANIMATION_VALUE }] : []),
+        ...animationOptions.map(({ label, value }) => ({ label, value })),
+    ];
+    const selectedAnimationExistsInDisplay = displayedAnimationOptions.some((option) => option.value === selectedAnimation);
+    const displayedSelectedAnimation = selectedAnimationExistsInDisplay ? selectedAnimation : '';
+
     return (
         <div className="app-shell">
             <SidePanel
@@ -140,12 +153,9 @@ function App() {
                 partSelectionMode={partSelectionMode}
                 projectionSettings={projectionSettings}
                 modelOptions={modelOptions.map(({ label, value }) => ({ label, value }))}
-                selectedModel={selectedModel}
-                animationOptions={[
-                    ...(selectedModel ? [{ label: 'Initial Pose', value: INITIAL_POSE_ANIMATION_VALUE }] : []),
-                    ...animationOptions.map(({ label, value }) => ({ label, value })),
-                ]}
-                selectedAnimation={selectedAnimation}
+                selectedModel={displayedSelectedModel}
+                animationOptions={displayedAnimationOptions}
+                selectedAnimation={displayedSelectedAnimation}
                 isPlaybackPaused={isPlaybackPaused}
                 frameStride={frameStride}
                 onModelChange={setSelectedModel}
@@ -171,9 +181,9 @@ function App() {
                     selectedPartId={selectedPartId}
                     partSelectionMode={partSelectionMode}
                     modelOptions={modelOptions}
-                    selectedModel={selectedModel}
+                    selectedModel={displayedSelectedModel}
                     animationOptions={animationOptions}
-                    selectedAnimation={selectedAnimation}
+                    selectedAnimation={displayedSelectedAnimation}
                     projectionSettings={projectionSettings}
                     frameStride={frameStride}
                     isPlaybackPaused={isPlaybackPaused}

@@ -45,6 +45,9 @@ function PlaybackControls({
                 <label className="projection-select">
                     <span>Model</span>
                     <select value={selectedModel} onChange={(event) => onModelChange(event.currentTarget.value)}>
+                        <option value="" disabled>
+                            No model
+                        </option>
                         {modelOptions.map((option) => (
                             <option key={option.value} value={option.value}>
                                 {option.label}
@@ -60,6 +63,9 @@ function PlaybackControls({
                 <label className="projection-select">
                     <span>Motion</span>
                     <select value={selectedAnimation} onChange={(event) => onAnimationChange(event.currentTarget.value)}>
+                        <option value="" disabled>
+                            No motion
+                        </option>
                         {animationOptions.map((option) => (
                             <option key={option.value} value={option.value}>
                                 {option.label}
@@ -114,4 +120,3 @@ function PlaybackControls({
 }
 
 export default PlaybackControls;
-
