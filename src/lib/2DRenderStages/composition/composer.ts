@@ -488,8 +488,8 @@ fn sampleDepthAtScreen(screenPosition: vec2<f32>) -> f32 {
     return textureLoad(depthAtlasTexture, screenToAtlasCoord(screenPosition), 0).r;
 }
 
-fn sampleMotionAtScreen(screenPosition: vec2<f32>) -> vec2<f32> {
-    return textureLoad(motionAtlasTexture, screenToAtlasCoord(screenPosition), 0).rg;
+fn sampleMotionAtScreen(screenPosition: vec2<f32>) -> vec4<f32> {
+    return textureLoad(motionAtlasTexture, screenToAtlasCoord(screenPosition), 0);
 }
 
 fn hueToRgb(hue: f32) -> vec3<f32> {
@@ -501,13 +501,14 @@ fn hueToRgb(hue: f32) -> vec3<f32> {
 }
 
 fn motionToDebugColor(screenPosition: vec2<f32>) -> vec4<f32> {
-    let motion = sampleMotionAtScreen(screenPosition);
-    let motionLength = length(motion);
+    let motionSample = sampleMotionAtScreen(screenPosition);
+    let vector = select(motionSample.ba, motionSample.rg, uniforms.debugFlags.x < 1.5);
+    let motionLength = length(vector);
     if (motionLength < 0.001) {
         return vec4<f32>(0.0);
     }
 
-    let hue = atan2(motion.y, motion.x) / 6.28318530718 + 0.5;
+    let hue = atan2(vector.y, vector.x) / 6.28318530718 + 0.5;
     let rgb = hueToRgb(hue);
     let alpha = clamp(motionLength / 36.0, 0.08, 0.38);
     return vec4<f32>(rgb, alpha);
@@ -772,7 +773,7 @@ fn fragmentSharedLineMain(input: VertexOutput) -> @location(0) vec4<f32> {
                 depthAtlas.height,
                 ...shape.color,
                 ...EDGE_COLOR,
-                settings.motionFieldMode === 'color' ? 1 : 0,
+                settings.motionFieldMode === 'velocity' ? 1 : settings.motionFieldMode === 'acceleration' ? 2 : 0,
                 0,
                 0,
                 0,

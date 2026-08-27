@@ -82,11 +82,29 @@ const sampleMotion = (
     const sampleY = clamp(point.y, offsetY, offsetY + height - 1);
     const localX = Math.floor(sampleX - offsetX);
     const localY = Math.floor(sampleY - offsetY);
-    const offset = (localY * width + localX) * 2;
+    const offset = (localY * width + localX) * 4;
     return {
-        x: motion[offset],
-        y: motion[offset + 1],
+        velocityX: motion[offset],
+        velocityY: motion[offset + 1],
+        accelerationX: motion[offset + 2],
+        accelerationY: motion[offset + 3],
     };
+};
+
+const computeDirectionalFactor = (
+    directionX: number,
+    directionY: number,
+    sideUnit: Point2D,
+    threshold: number,
+    influence: number,
+) => {
+    const dot = directionX * sideUnit.x + directionY * sideUnit.y;
+    if (dot <= threshold) {
+        return 0;
+    }
+
+    const directionFactor = clamp((dot - threshold) / (1 - threshold), 0, 1);
+    return 1 * (1 - influence) + directionFactor * influence;
 };
 
 export const applyMotionDragToLoops = (
@@ -99,7 +117,14 @@ export const applyMotionDragToLoops = (
     offsetY: number,
     settings: ProjectionOverlaySettings,
 ) => {
-    if (settings.motionDragStrength <= 0 || settings.motionDragMaxPixels <= 0) {
+    if (
+        settings.motionDragMaxPixels <= 0 ||
+        (
+            settings.motionVelocityDragStrength <= 0 &&
+            settings.motionAccelerationStrength <= 0 &&
+            settings.motionDecelerationStrength <= 0
+        )
+    ) {
         return loops;
     }
 
@@ -112,41 +137,60 @@ export const applyMotionDragToLoops = (
             }
 
             const motionSample = sampleMotion(point, motion, width, height, offsetX, offsetY);
-            const dragX = -motionSample.x;
-            const dragY = -motionSample.y;
+            const dragX = -motionSample.velocityX;
+            const dragY = -motionSample.velocityY;
             const dragLength = lengthOf(dragX, dragY);
-            if (dragLength <= 0.001) {
-                return point;
-            }
-
             const sideUnit = outwardNormals[pointIndex];
             if (!sideUnit) {
                 return point;
             }
 
-            const dragUnit = { x: dragX / dragLength, y: dragY / dragLength };
-            const dot =
-                dragUnit.x * sideUnit.x +
-                dragUnit.y * sideUnit.y;
-            if (dot <= settings.motionDragNormalThreshold) {
-                return point;
+            let dragOffsetX = 0;
+            let dragOffsetY = 0;
+            if (dragLength > 0.001 && settings.motionVelocityDragStrength > 0) {
+                const velocityFactor = computeDirectionalFactor(
+                    dragX / dragLength,
+                    dragY / dragLength,
+                    sideUnit,
+                    settings.motionVelocityNormalThreshold,
+                    settings.motionVelocityNormalInfluence,
+                );
+                const velocityDragScale = Math.min(
+                    settings.motionDragMaxPixels,
+                    dragLength * settings.motionVelocityDragStrength * velocityFactor,
+                );
+                dragOffsetX += (dragX / dragLength) * velocityDragScale;
+                dragOffsetY += (dragY / dragLength) * velocityDragScale;
             }
 
-            const directionFactor = clamp(
-                (dot - settings.motionDragNormalThreshold) / (1 - settings.motionDragNormalThreshold),
-                0,
-                1,
-            );
-            const factor =
-                1 * (1 - settings.motionDragNormalInfluence) +
-                directionFactor * settings.motionDragNormalInfluence;
-            const dragScale = Math.min(
-                settings.motionDragMaxPixels,
-                dragLength * settings.motionDragStrength * factor,
-            );
+            const accelerationDragX = -motionSample.accelerationX;
+            const accelerationDragY = -motionSample.accelerationY;
+            const accelerationLength = lengthOf(accelerationDragX, accelerationDragY);
+            if (accelerationLength > 0.001) {
+                const accelerationFactor = computeDirectionalFactor(
+                    motionSample.accelerationX / accelerationLength,
+                    motionSample.accelerationY / accelerationLength,
+                    sideUnit,
+                    settings.motionAccelerationNormalThreshold,
+                    settings.motionAccelerationNormalInfluence,
+                );
+                const velocityAccelerationDot =
+                    motionSample.accelerationX * motionSample.velocityX +
+                    motionSample.accelerationY * motionSample.velocityY;
+                const accelerationStrength = velocityAccelerationDot >= 0
+                    ? settings.motionAccelerationStrength
+                    : settings.motionDecelerationStrength;
+                const accelerationDragScale = Math.min(
+                    settings.motionDragMaxPixels,
+                    accelerationLength * accelerationStrength * accelerationFactor,
+                );
+                dragOffsetX += (accelerationDragX / accelerationLength) * accelerationDragScale;
+                dragOffsetY += (accelerationDragY / accelerationLength) * accelerationDragScale;
+            }
+
             return {
-                x: point.x + (dragX / dragLength) * dragScale,
-                y: point.y + (dragY / dragLength) * dragScale,
+                x: point.x + dragOffsetX,
+                y: point.y + dragOffsetY,
             };
         });
     });

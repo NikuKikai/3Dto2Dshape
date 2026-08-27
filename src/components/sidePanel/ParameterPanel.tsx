@@ -74,17 +74,113 @@ function PartShapingSection({ projectionSettings, onProjectionSettingsChange }: 
                 />
             </label>
             <label className="projection-slider">
-                <span>Motion Trail Strength {projectionSettings.motionDragStrength.toFixed(2)}</span>
+                <span>Velocity Trail Strength {projectionSettings.motionVelocityDragStrength.toFixed(2)}</span>
                 <input
                     type="range"
                     min="0"
                     max="2"
                     step="0.05"
-                    value={projectionSettings.motionDragStrength}
+                    value={projectionSettings.motionVelocityDragStrength}
                     onChange={(event) =>
                         onProjectionSettingsChange({
                             ...projectionSettings,
-                            motionDragStrength: Number(event.currentTarget.value),
+                            motionVelocityDragStrength: Number(event.currentTarget.value),
+                        })
+                    }
+                />
+            </label>
+            <label className="projection-slider">
+                <span>Velocity Normal Threshold {projectionSettings.motionVelocityNormalThreshold.toFixed(2)}</span>
+                <input
+                    type="range"
+                    min="-1"
+                    max="1"
+                    step="0.05"
+                    value={projectionSettings.motionVelocityNormalThreshold}
+                    onChange={(event) =>
+                        onProjectionSettingsChange({
+                            ...projectionSettings,
+                            motionVelocityNormalThreshold: Number(event.currentTarget.value),
+                        })
+                    }
+                />
+            </label>
+            <label className="projection-slider">
+                <span>Velocity Normal Influence {projectionSettings.motionVelocityNormalInfluence.toFixed(2)}</span>
+                <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={projectionSettings.motionVelocityNormalInfluence}
+                    onChange={(event) =>
+                        onProjectionSettingsChange({
+                            ...projectionSettings,
+                            motionVelocityNormalInfluence: Number(event.currentTarget.value),
+                        })
+                    }
+                />
+            </label>
+            <label className="projection-slider">
+                <span>Acceleration Trail Strength {projectionSettings.motionAccelerationStrength.toFixed(2)}</span>
+                <input
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.05"
+                    value={projectionSettings.motionAccelerationStrength}
+                    onChange={(event) =>
+                        onProjectionSettingsChange({
+                            ...projectionSettings,
+                            motionAccelerationStrength: Number(event.currentTarget.value),
+                        })
+                    }
+                />
+            </label>
+            <label className="projection-slider">
+                <span>Deceleration Trail Strength {projectionSettings.motionDecelerationStrength.toFixed(2)}</span>
+                <input
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.05"
+                    value={projectionSettings.motionDecelerationStrength}
+                    onChange={(event) =>
+                        onProjectionSettingsChange({
+                            ...projectionSettings,
+                            motionDecelerationStrength: Number(event.currentTarget.value),
+                        })
+                    }
+                />
+            </label>
+            <label className="projection-slider">
+                <span>Acceleration Normal Threshold {projectionSettings.motionAccelerationNormalThreshold.toFixed(2)}</span>
+                <input
+                    type="range"
+                    min="-1"
+                    max="1"
+                    step="0.05"
+                    value={projectionSettings.motionAccelerationNormalThreshold}
+                    onChange={(event) =>
+                        onProjectionSettingsChange({
+                            ...projectionSettings,
+                            motionAccelerationNormalThreshold: Number(event.currentTarget.value),
+                        })
+                    }
+                />
+            </label>
+            <label className="projection-slider">
+                <span>Acceleration Normal Influence {projectionSettings.motionAccelerationNormalInfluence.toFixed(2)}</span>
+                <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={projectionSettings.motionAccelerationNormalInfluence}
+                    onChange={(event) =>
+                        onProjectionSettingsChange({
+                            ...projectionSettings,
+                            motionAccelerationNormalInfluence: Number(event.currentTarget.value),
                         })
                     }
                 />
@@ -101,38 +197,6 @@ function PartShapingSection({ projectionSettings, onProjectionSettingsChange }: 
                         onProjectionSettingsChange({
                             ...projectionSettings,
                             motionDragMaxPixels: Number(event.currentTarget.value),
-                        })
-                    }
-                />
-            </label>
-            <label className="projection-slider">
-                <span>Motion Normal Threshold {projectionSettings.motionDragNormalThreshold.toFixed(2)}</span>
-                <input
-                    type="range"
-                    min="-1"
-                    max="1"
-                    step="0.05"
-                    value={projectionSettings.motionDragNormalThreshold}
-                    onChange={(event) =>
-                        onProjectionSettingsChange({
-                            ...projectionSettings,
-                            motionDragNormalThreshold: Number(event.currentTarget.value),
-                        })
-                    }
-                />
-            </label>
-            <label className="projection-slider">
-                <span>Motion Normal Influence {projectionSettings.motionDragNormalInfluence.toFixed(2)}</span>
-                <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={projectionSettings.motionDragNormalInfluence}
-                    onChange={(event) =>
-                        onProjectionSettingsChange({
-                            ...projectionSettings,
-                            motionDragNormalInfluence: Number(event.currentTarget.value),
                         })
                     }
                 />
@@ -164,18 +228,32 @@ function CompositionSection({ projectionSettings, onProjectionSettingsChange }: 
             >
                 Shared Loop
             </button>
-            <button
-                type="button"
-                className={projectionSettings.motionFieldMode === 'color' ? 'part-chip active' : 'part-chip'}
-                onClick={() =>
-                    onProjectionSettingsChange({
-                        ...projectionSettings,
-                        motionFieldMode: projectionSettings.motionFieldMode === 'color' ? 'off' : 'color',
-                    })
-                }
-            >
-                Motion Color
-            </button>
+            <div className="labeled-option-row">
+                <span>Motion Color</span>
+                <div className="option-button-row">
+                    <button
+                        type="button"
+                        className={projectionSettings.motionFieldMode === 'off' ? 'option-button active' : 'option-button'}
+                        onClick={() => onProjectionSettingsChange({ ...projectionSettings, motionFieldMode: 'off' })}
+                    >
+                        OFF
+                    </button>
+                    <button
+                        type="button"
+                        className={projectionSettings.motionFieldMode === 'velocity' ? 'option-button active' : 'option-button'}
+                        onClick={() => onProjectionSettingsChange({ ...projectionSettings, motionFieldMode: 'velocity' })}
+                    >
+                        Velocity
+                    </button>
+                    <button
+                        type="button"
+                        className={projectionSettings.motionFieldMode === 'acceleration' ? 'option-button active' : 'option-button'}
+                        onClick={() => onProjectionSettingsChange({ ...projectionSettings, motionFieldMode: 'acceleration' })}
+                    >
+                        Acceleration
+                    </button>
+                </div>
+            </div>
         </div>
     );
 }

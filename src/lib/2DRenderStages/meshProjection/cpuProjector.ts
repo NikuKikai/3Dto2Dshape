@@ -225,8 +225,8 @@ class CpuMeshProjectionPipeline {
                 device.queue.writeBuffer(buffer, 0, projected.packed);
                 projectionByMesh.set(mesh, {
                     projectedOutputBuffer: buffer,
-                    velocityOutputBuffer: null,
-                    hasVelocity: false,
+                    motionOutputBuffer: null,
+                    hasMotion: false,
                     vertexCount: projected.vertexCount,
                 });
                 disposables.push(buffer);

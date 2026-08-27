@@ -132,6 +132,20 @@ canvas {
     border-color: rgba(30, 136, 229, 0.42);
 }
 
+.labeled-option-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 800;
+}
+
+.labeled-option-row .option-button-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .projection-select {
     flex: 1 1 auto;
     min-width: 0;

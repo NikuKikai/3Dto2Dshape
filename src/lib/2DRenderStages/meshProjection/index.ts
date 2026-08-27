@@ -32,6 +32,7 @@ type MeshProjectionStage = {
 const WORKGROUP_SIZE = 64;
 const FLOATS_PER_PROJECTED_VERTEX = 3;
 const GPUBufferUsageCopyDst = 0x0008;
+const GPUBufferUsageCopySrc = 0x0004;
 const GPUBufferUsageStorage = 0x0080;
 
 const toUniqueMeshes = (parts: ProjectionPartSource[]) => {
@@ -42,13 +43,17 @@ const toUniqueMeshes = (parts: ProjectionPartSource[]) => {
     return [...meshes];
 };
 
-class ProjectionVelocityStage {
+class ProjectionMotionStage {
     private devicePromise: Promise<GPUDeviceLike | null> | null = null;
-    private velocityPipeline: GPUComputePipelineLike | null = null;
-    private velocityBindGroupLayout: any = null;
-    private previousProjectedByMesh = new WeakMap<MeshLike, { vertexCount: number; buffer: GPUBufferLike }>();
+    private motionPipeline: GPUComputePipelineLike | null = null;
+    private motionBindGroupLayout: any = null;
+    private previousProjectedByMesh = new WeakMap<MeshLike, {
+        vertexCount: number;
+        projectedBuffer: GPUBufferLike;
+        motionBuffer: GPUBufferLike;
+    }>();
 
-    async attachVelocity(
+    async attachMotion(
         frame: ProjectionFrameResult,
         parts: ProjectionPartSource[],
     ): Promise<ProjectionFrameResult> {
@@ -69,9 +74,9 @@ class ProjectionVelocityStage {
 
             const projectedByteLength =
                 projected.vertexCount * FLOATS_PER_PROJECTED_VERTEX * Float32Array.BYTES_PER_ELEMENT;
-            const velocityBuffer = device.createBuffer({
-                size: projected.vertexCount * 2 * Float32Array.BYTES_PER_ELEMENT,
-                usage: GPUBufferUsageStorage | GPUBufferUsageCopyDst,
+            const motionBuffer = device.createBuffer({
+                size: projected.vertexCount * 4 * Float32Array.BYTES_PER_ELEMENT,
+                usage: GPUBufferUsageStorage | GPUBufferUsageCopyDst | GPUBufferUsageCopySrc,
             });
             const previous = this.ensurePreviousProjectedBuffer(
                 device,
@@ -81,32 +86,40 @@ class ProjectionVelocityStage {
             );
 
             if (previous.hadPrevious) {
-                this.encodeVelocityCompute(
+                this.encodeMotionCompute(
                     device,
                     commandEncoder,
                     projected.projectedOutputBuffer,
-                    previous.buffer,
-                    velocityBuffer,
+                    previous.projectedBuffer,
+                    previous.motionBuffer,
+                    motionBuffer,
                     projected.vertexCount,
                 );
             } else {
-                device.queue.writeBuffer(velocityBuffer, 0, new Float32Array(projected.vertexCount * 2));
+                device.queue.writeBuffer(motionBuffer, 0, new Float32Array(projected.vertexCount * 4));
             }
 
             commandEncoder.copyBufferToBuffer(
                 projected.projectedOutputBuffer,
                 0,
-                previous.buffer,
+                previous.projectedBuffer,
                 0,
                 projectedByteLength,
+            );
+            commandEncoder.copyBufferToBuffer(
+                motionBuffer,
+                0,
+                previous.motionBuffer,
+                0,
+                projected.vertexCount * 4 * Float32Array.BYTES_PER_ELEMENT,
             );
 
             projectedByMesh.set(mesh, {
                 ...projected,
-                velocityOutputBuffer: velocityBuffer,
-                hasVelocity: previous.hadPrevious,
+                motionOutputBuffer: motionBuffer,
+                hasMotion: previous.hadPrevious,
             });
-            disposables.push(velocityBuffer);
+            disposables.push(motionBuffer);
         });
 
         device.queue.submit([commandEncoder.finish()]);
@@ -134,47 +147,59 @@ class ProjectionVelocityStage {
     ) {
         const existing = this.previousProjectedByMesh.get(mesh);
         if (existing && existing.vertexCount === vertexCount) {
-            return { buffer: existing.buffer, hadPrevious: true };
+            return {
+                projectedBuffer: existing.projectedBuffer,
+                motionBuffer: existing.motionBuffer,
+                hadPrevious: true,
+            };
         }
 
-        existing?.buffer.destroy();
-        const buffer = device.createBuffer({
+        existing?.projectedBuffer.destroy();
+        existing?.motionBuffer.destroy();
+        const projectedBuffer = device.createBuffer({
             size: byteLength,
             usage: GPUBufferUsageStorage | GPUBufferUsageCopyDst,
         });
-        this.previousProjectedByMesh.set(mesh, { vertexCount, buffer });
-        return { buffer, hadPrevious: false };
+        const motionBuffer = device.createBuffer({
+            size: vertexCount * 4 * Float32Array.BYTES_PER_ELEMENT,
+            usage: GPUBufferUsageStorage | GPUBufferUsageCopyDst,
+        });
+        device.queue.writeBuffer(motionBuffer, 0, new Float32Array(vertexCount * 4));
+        this.previousProjectedByMesh.set(mesh, { vertexCount, projectedBuffer, motionBuffer });
+        return { projectedBuffer, motionBuffer, hadPrevious: false };
     }
 
-    private encodeVelocityCompute(
+    private encodeMotionCompute(
         device: GPUDeviceLike,
         commandEncoder: any,
         currentBuffer: GPUBufferLike,
         previousBuffer: GPUBufferLike,
-        velocityBuffer: GPUBufferLike,
+        previousMotionBuffer: GPUBufferLike,
+        motionBuffer: GPUBufferLike,
         vertexCount: number,
     ) {
-        if (!this.velocityPipeline) {
-            this.velocityPipeline = this.createVelocityPipeline(device);
-            this.velocityBindGroupLayout = this.velocityPipeline.getBindGroupLayout(0);
+        if (!this.motionPipeline) {
+            this.motionPipeline = this.createMotionPipeline(device);
+            this.motionBindGroupLayout = this.motionPipeline.getBindGroupLayout(0);
         }
 
         const bindGroup = device.createBindGroup({
-            layout: this.velocityBindGroupLayout,
+            layout: this.motionBindGroupLayout,
             entries: [
                 { binding: 0, resource: { buffer: currentBuffer } },
                 { binding: 1, resource: { buffer: previousBuffer } },
-                { binding: 2, resource: { buffer: velocityBuffer } },
+                { binding: 2, resource: { buffer: motionBuffer } },
+                { binding: 3, resource: { buffer: previousMotionBuffer } },
             ],
         });
         const pass = commandEncoder.beginComputePass();
-        pass.setPipeline(this.velocityPipeline);
+        pass.setPipeline(this.motionPipeline);
         pass.setBindGroup(0, bindGroup);
         pass.dispatchWorkgroups(Math.ceil(vertexCount / WORKGROUP_SIZE));
         pass.end();
     }
 
-    private createVelocityPipeline(device: GPUDeviceLike) {
+    private createMotionPipeline(device: GPUDeviceLike) {
         return device.createComputePipeline({
             layout: 'auto',
             compute: {
@@ -188,21 +213,24 @@ struct ProjectedVertex {
 
 @group(0) @binding(0) var<storage, read> currentProjected: array<ProjectedVertex>;
 @group(0) @binding(1) var<storage, read> previousProjected: array<ProjectedVertex>;
-@group(0) @binding(2) var<storage, read_write> velocity: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read_write> motion: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> previousMotion: array<vec4<f32>>;
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     let index = globalId.x;
-    if (index >= arrayLength(&velocity)) {
+    if (index >= arrayLength(&motion)) {
         return;
     }
 
     let current = currentProjected[index];
     let previous = previousProjected[index];
-    velocity[index] = vec2<f32>(
+    let velocity = vec2<f32>(
         current.screenX - previous.screenX,
         current.screenY - previous.screenY,
     );
+    let acceleration = velocity - previousMotion[index].xy;
+    motion[index] = vec4<f32>(velocity, acceleration);
 }
                     `,
                 }),
@@ -212,10 +240,10 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     }
 }
 
-class MeshProjectionStageWithVelocity implements MeshProjectionStage {
+class MeshProjectionStageWithMotion implements MeshProjectionStage {
     private requestedPartsByFrame = new Map<number, ProjectionPartSource[]>();
     private completedFrames = new Map<number, ProjectionFrameResult>();
-    private velocityStage = new ProjectionVelocityStage();
+    private motionStage = new ProjectionMotionStage();
 
     constructor(private readonly baseStage: MeshProjectionStage) {}
 
@@ -256,8 +284,8 @@ class MeshProjectionStageWithVelocity implements MeshProjectionStage {
             return false;
         }
 
-        const frameWithVelocity = await this.velocityStage.attachVelocity(frame, parts);
-        this.completedFrames.set(frameId, frameWithVelocity);
+        const frameWithMotion = await this.motionStage.attachMotion(frame, parts);
+        this.completedFrames.set(frameId, frameWithMotion);
         [...this.completedFrames.keys()]
             .filter((completedFrameId) => completedFrameId < frameId - 3)
             .forEach((completedFrameId) => {
@@ -276,12 +304,12 @@ let cpuStage: MeshProjectionStage | null = null;
 let gpuStage: MeshProjectionStage | null = null;
 
 export const getCpuScreenProjector = () => {
-    cpuStage ??= new MeshProjectionStageWithVelocity(getCpuMeshProjectionImpl());
+    cpuStage ??= new MeshProjectionStageWithMotion(getCpuMeshProjectionImpl());
     return cpuStage;
 };
 
 export const getWebGpuScreenProjector = () => {
-    gpuStage ??= new MeshProjectionStageWithVelocity(getGpuMeshProjectionImpl());
+    gpuStage ??= new MeshProjectionStageWithMotion(getGpuMeshProjectionImpl());
     return gpuStage;
 };
 

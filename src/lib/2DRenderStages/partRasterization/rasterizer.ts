@@ -14,7 +14,6 @@ export type GpuRasterizedPartData = {
     coverageCount: Uint16Array;
     sharedChainMask: Uint8Array;
     motion: Float32Array;
-    motionValid: Uint8Array;
     nearestDepth: number;
     width: number;
     height: number;
@@ -75,6 +74,7 @@ const SHARED_CHAIN_MASK_FORMAT = 'r8unorm';
 const COMPLETED_DEPTH_FORMAT = 'r32float';
 const MOTION_FORMAT = 'rgba16float';
 const DEPTH_ATTACHMENT_FORMAT = 'depth32float';
+const MOTION_SENTINEL = 65504;
 
 const GPUBufferUsageMapRead = 0x0001;
 const GPUBufferUsageCopySrc = 0x0004;
@@ -330,7 +330,12 @@ class GpuPartRasterizer {
             colorAttachments: [
                 {
                     view: this.rawMotionTexture.createView(),
-                    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                    clearValue: {
+                        r: MOTION_SENTINEL,
+                        g: MOTION_SENTINEL,
+                        b: MOTION_SENTINEL,
+                        a: MOTION_SENTINEL,
+                    },
                     loadOp: 'clear',
                     storeOp: 'store',
                 },
@@ -372,7 +377,7 @@ class GpuPartRasterizer {
                 layout: this.rawDepthPipeline.getBindGroupLayout(1),
                 entries: [
                     { binding: 0, resource: { buffer: request.gpuProjection.projectedOutputBuffer } },
-                    { binding: 1, resource: { buffer: request.gpuProjection.velocityOutputBuffer } },
+                    { binding: 1, resource: { buffer: request.gpuProjection.motionOutputBuffer } },
                     { binding: 2, resource: { buffer: uniformsBuffer } },
                 ],
             }));
@@ -791,12 +796,12 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) motion: vec2<f32>,
+    @location(0) motion: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: AtlasUniforms;
 @group(1) @binding(0) var<storage, read> projected: array<ProjectedVertex>;
-@group(1) @binding(1) var<storage, read> velocity: array<vec2<f32>>;
+@group(1) @binding(1) var<storage, read> motion: array<vec4<f32>>;
 @group(1) @binding(2) var<uniform> partUniforms: PartUniforms;
 
 @vertex
@@ -810,7 +815,7 @@ fn main(input: VertexInput) -> VertexOutput {
     let clipY = 1.0 - (atlasPosition.y / uniforms.atlasHeight) * 2.0;
     var output: VertexOutput;
     output.position = vec4<f32>(clipX, clipY, clamp(vertex.depth * 0.5 + 0.5, 0.0, 1.0), 1.0);
-    output.motion = velocity[input.vertexIndex];
+    output.motion = motion[input.vertexIndex];
     return output;
 }
                         `,
@@ -829,8 +834,8 @@ fn main(input: VertexInput) -> VertexOutput {
                     module: device.createShaderModule({
                         code: `
 @fragment
-fn main(@location(0) motion: vec2<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(motion, 1.0, 0.0);
+fn main(@location(0) motion: vec4<f32>) -> @location(0) vec4<f32> {
+    return motion;
 }
                         `,
                     }),
@@ -892,12 +897,12 @@ fn sampleRawDepth(atlasCoord: vec2<i32>) -> f32 {
     return textureLoad(rawDepthAtlas, atlasCoord, 0) * 2.0 - 1.0;
 }
 
-fn sampleRawMotion(atlasCoord: vec2<i32>) -> vec2<f32> {
-    return textureLoad(rawMotionAtlas, atlasCoord, 0).rg;
+fn sampleRawMotion(atlasCoord: vec2<i32>) -> vec4<f32> {
+    return textureLoad(rawMotionAtlas, atlasCoord, 0);
 }
 
 fn isRawMotionValid(atlasCoord: vec2<i32>) -> bool {
-    return textureLoad(rawMotionAtlas, atlasCoord, 0).b > 0.5;
+    return abs(textureLoad(rawMotionAtlas, atlasCoord, 0).x) < 60000.0;
 }
 
 fn screenToAtlasCoord(samplePoint: vec2<f32>) -> vec2<i32> {
@@ -948,17 +953,17 @@ fn searchDepthAlongDirection(samplePoint: vec2<f32>, direction: vec2<f32>) -> f3
     return 1e20;
 }
 
-fn searchMotionAlongDirection(samplePoint: vec2<f32>, direction: vec2<f32>) -> vec3<f32> {
+fn searchMotionAlongDirection(samplePoint: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     let stepCount = max(1, i32(ceil(rayExitDistance(samplePoint, direction))));
     for (var stepIndex = 0; stepIndex <= stepCount; stepIndex += 1) {
         let queryPoint = samplePoint + direction * f32(stepIndex);
         let queryCoord = screenToAtlasCoord(queryPoint);
         if (isRawMotionValid(queryCoord)) {
-            return vec3<f32>(sampleRawMotion(queryCoord), 1.0);
+            return sampleRawMotion(queryCoord);
         }
     }
 
-    return vec3<f32>(0.0, 0.0, 0.0);
+    return vec4<f32>(0.0);
 }
 
 fn seedDirection(samplePoint: vec2<f32>) -> vec2<f32> {
@@ -983,10 +988,10 @@ fn searchDepthBidirectional(samplePoint: vec2<f32>) -> f32 {
     return searchDepthAlongDirection(samplePoint, -direction);
 }
 
-fn searchMotionBidirectional(samplePoint: vec2<f32>) -> vec3<f32> {
+fn searchMotionBidirectional(samplePoint: vec2<f32>) -> vec4<f32> {
     let direction = seedDirection(samplePoint);
     let forward = searchMotionAlongDirection(samplePoint, direction);
-    if (forward.z > 0.5) {
+    if (abs(forward.x) < 60000.0) {
         return forward;
     }
     return searchMotionAlongDirection(samplePoint, -direction);
@@ -1003,7 +1008,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         textureStore(completedDepthAtlas, atlasCoord, vec4<f32>(sampleRawDepth(atlasCoord), 0.0, 0.0, 0.0));
     }
     if (isRawMotionValid(atlasCoord)) {
-        textureStore(completedMotionAtlas, atlasCoord, vec4<f32>(sampleRawMotion(atlasCoord), 1.0, 0.0));
+        textureStore(completedMotionAtlas, atlasCoord, sampleRawMotion(atlasCoord));
         return;
     }
 
@@ -1020,7 +1025,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     textureStore(
         completedMotionAtlas,
         atlasCoord,
-        vec4<f32>(completedMotion.xy, completedMotion.z, 0.0),
+        completedMotion,
     );
 }
                     `,
@@ -1201,8 +1206,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         const occupied = new Uint8Array(request.bounds.width * request.bounds.height);
         const coverageCount = new Uint16Array(request.bounds.width * request.bounds.height);
         const sharedChainMask = new Uint8Array(request.bounds.width * request.bounds.height);
-        const motion = new Float32Array(request.bounds.width * request.bounds.height * 2);
-        const motionValid = new Uint8Array(request.bounds.width * request.bounds.height);
+        const motion = new Float32Array(request.bounds.width * request.bounds.height * 4);
         const maskWords = new Uint16Array(
             maskPixels.buffer,
             maskPixels.byteOffset,
@@ -1237,17 +1241,23 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
         const motionWordsPerRow = motionBytesPerRow / Uint16Array.BYTES_PER_ELEMENT;
         for (let localY = 0; localY < request.bounds.height; localY += 1) {
             const sourceRowOffset = (request.atlasY + localY) * motionWordsPerRow + request.atlasX * 4;
-            const targetRowOffset = localY * request.bounds.width * 2;
+            const targetRowOffset = localY * request.bounds.width * 4;
             for (let localX = 0; localX < request.bounds.width; localX += 1) {
                 const sourceOffset = sourceRowOffset + localX * 4;
-                const targetOffset = targetRowOffset + localX * 2;
+                const targetOffset = targetRowOffset + localX * 4;
                 motion[targetOffset] = readFloat16(motionPixels, sourceOffset * Uint16Array.BYTES_PER_ELEMENT);
                 motion[targetOffset + 1] = readFloat16(
                     motionPixels,
                     (sourceOffset + 1) * Uint16Array.BYTES_PER_ELEMENT,
                 );
-                motionValid[targetRowOffset / 2 + localX] =
-                    readFloat16(motionPixels, (sourceOffset + 2) * Uint16Array.BYTES_PER_ELEMENT) > 0.5 ? 1 : 0;
+                motion[targetOffset + 2] = readFloat16(
+                    motionPixels,
+                    (sourceOffset + 2) * Uint16Array.BYTES_PER_ELEMENT,
+                );
+                motion[targetOffset + 3] = readFloat16(
+                    motionPixels,
+                    (sourceOffset + 3) * Uint16Array.BYTES_PER_ELEMENT,
+                );
             }
         }
 
@@ -1256,7 +1266,6 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
             coverageCount,
             sharedChainMask,
             motion,
-            motionValid,
             nearestDepth: request.nearestDepth,
             width: request.bounds.width,
             height: request.bounds.height,
